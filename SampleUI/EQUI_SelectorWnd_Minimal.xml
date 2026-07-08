@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<XML ID="EQInterfaceDefinitionLanguage">
+  <Schema xmlns="EverQuestData" xmlns:dt="EverQuestDataTypes" />
+
+  <Label item="SELW_EXPPercentLabel">
+    <ScreenID>EXPPercentLabel</ScreenID>
+    <EQType>9999</EQType>
+    <Font>3</Font>
+    <RelativePosition>true</RelativePosition>
+    <Location>
+      <X>120</X>
+      <Y>12</Y>
+    </Location>
+    <Size>
+      <CX>50</CX>
+      <CY>16</CY>
+    </Size>
+    <Text>100%</Text>
+  </Label>
+
+  <Gauge item="SELW_ExpGauge">
+    <ScreenID>ExpGauge</ScreenID>
+    <RelativePosition>true</RelativePosition>
+    <Location>
+      <X>10</X>
+      <Y>10</Y>
+    </Location>
+    <Size>
+      <CX>160</CX>
+      <CY>20</CY>
+    </Size>
+  </Gauge>
+
+  <Screen item="SelectorWindow">
+    <ScreenID>SelectorWindow</ScreenID>
+    <RelativePosition>false</RelativePosition>
+    <Location>
+      <X>0</X>
+      <Y>0</Y>
+    </Location>
+    <Size>
+      <CX>200</CX>
+      <CY>80</CY>
+    </Size>
+    <Pieces>SELW_ExpGauge</Pieces>
+    <Pieces>SELW_EXPPercentLabel</Pieces>
+  </Screen>
+</XML>

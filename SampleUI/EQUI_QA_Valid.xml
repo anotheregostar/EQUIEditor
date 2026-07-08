@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<XML ID="EQInterfaceDefinitionLanguage">
+  <Label item="QA_Label">
+    <ScreenID>QA_LabelScreen</ScreenID>
+    <RelativePosition>true</RelativePosition>
+    <Location><X>20</X><Y>20</Y></Location>
+    <Size><CX>90</CX><CY>20</CY></Size>
+    <Text>QA Label</Text>
+  </Label>
+  <Button item="QA_Button">
+    <ScreenID>QA_ButtonScreen</ScreenID>
+    <RelativePosition>true</RelativePosition>
+    <Location><X>20</X><Y>50</Y></Location>
+    <Size><CX>90</CX><CY>24</CY></Size>
+    <Text>Click</Text>
+  </Button>
+  <Gauge item="QA_Gauge">
+    <ScreenID>QA_GaugeScreen</ScreenID>
+    <RelativePosition>true</RelativePosition>
+    <Location><X>20</X><Y>85</Y></Location>
+    <Size><CX>160</CX><CY>18</CY></Size>
+  </Gauge>
+  <Screen item="QA_MainScreen">
+    <ScreenID>QA_MainScreen</ScreenID>
+    <RelativePosition>false</RelativePosition>
+    <Location><X>100</X><Y>100</Y></Location>
+    <Size><CX>240</CX><CY>160</CY></Size>
+    <Pieces>QA_Label</Pieces>
+    <Pieces>QA_Button</Pieces>
+    <Pieces>QA_Gauge</Pieces>
+  </Screen>
+</XML>

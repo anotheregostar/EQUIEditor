@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<XML>
+  <TextureInfo item="EQIconSheet">
+    <Texture>window_pieces01.tga</Texture>
+    <Size><CX>256</CX><CY>256</CY></Size>
+  </TextureInfo>
+
+  <Ui2DAnimation item="GemPlaceholderIcon">
+    <Texture>EQIconSheet</Texture>
+    <Frames>
+      <Texture>window_pieces01.tga</Texture>
+      <Location><X>0</X><Y>0</Y></Location>
+      <Size><CX>32</CX><CY>32</CY></Size>
+    </Frames>
+  </Ui2DAnimation>
+
+  <WindowDrawTemplate item="TestWindowTemplate">
+    <Background>GemPlaceholderIcon</Background>
+  </WindowDrawTemplate>
+
+  <Screen item="TextureTemplateTestWnd">
+    <ScreenID>TextureTemplateTestWnd</ScreenID>
+    <DrawTemplate>TestWindowTemplate</DrawTemplate>
+    <Location><X>20</X><Y>20</Y></Location>
+    <Size><CX>260</CX><CY>150</CY></Size>
+    <Style_Titlebar>true</Style_Titlebar>
+    <Pieces>TestInvSlot</Pieces>
+    <Pieces>TestBuffButton</Pieces>
+    <Pieces>MissingTemplateGauge</Pieces>
+  </Screen>
+
+  <InvSlot item="TestInvSlot">
+    <ScreenID>TestInvSlot</ScreenID>
+    <Location><X>20</X><Y>40</Y></Location>
+    <Size><CX>32</CX><CY>32</CY></Size>
+    <IconBackground>80 80 120</IconBackground>
+    <DrawTemplate>GemPlaceholderIcon</DrawTemplate>
+  </InvSlot>
+
+  <Button item="TestBuffButton">
+    <ScreenID>TestBuffButton</ScreenID>
+    <Location><X>64</X><Y>40</Y></Location>
+    <Size><CX>28</CX><CY>28</CY></Size>
+    <DrawTemplate>GemPlaceholderIcon</DrawTemplate>
+  </Button>
+
+  <Gauge item="MissingTemplateGauge">
+    <ScreenID>MissingTemplateGauge</ScreenID>
+    <Location><X>20</X><Y>86</Y></Location>
+    <Size><CX>200</CX><CY>20</CY></Size>
+    <DrawTemplate>TemplateDefinedInAnotherFile</DrawTemplate>
+    <FillColor>255 140 30</FillColor>
+  </Gauge>
+</XML>

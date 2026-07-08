@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="us-ascii"?>
+<XML ID="EQInterfaceDefinitionLanguage">
+  <Label item="DuplicateThing">
+    <ScreenID>DupOne</ScreenID>
+    <Location><X>abc</X><Y>10</Y></Location>
+    <Size><CX>80</CX><CY>20</CY></Size>
+    <Text>Bad X</Text>
+  </Label>
+  <Button item="DuplicateThing">
+    <ScreenID>DupTwo</ScreenID>
+    <Location><X>30</X><Y>40</Y></Location>
+    <Size><CX>-10</CX><CY>25</CY></Size>
+    <Text>Negative Width</Text>
+  </Button>
+  <Gauge item="ZeroHeightGauge">
+    <ScreenID>ZeroHeightGauge</ScreenID>
+    <Location><X>10</X><Y>80</Y></Location>
+    <Size><CX>100</CX><CY>0</CY></Size>
+  </Gauge>
+  <Label item="NotInPieces">
+    <ScreenID>NotInPieces</ScreenID>
+    <Size><CX>100</CX><CY>20</CY></Size>
+    <Text>Missing Location</Text>
+  </Label>
+  <Screen item="BrokenScreen">
+    <ScreenID>BrokenScreen</ScreenID>
+    <Size><CX>200</CX><CY>120</CY></Size>
+    <Pieces>DuplicateThing</Pieces>
+    <Pieces>MissingPiece</Pieces>
+    <Pieces>   </Pieces>
+  </Screen>
+</XML>

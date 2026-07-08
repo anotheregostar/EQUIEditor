@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<XML>
+  <TextureInfo item="SampleTextureInfo">
+    <Size><CX>128</CX><CY>64</CY></Size>
+    <Texture>sample_ui_texture.png</Texture>
+  </TextureInfo>
+  <Ui2DAnimation item="SampleTextureFrame">
+    <Cycle>false</Cycle>
+    <Frames>
+      <Texture>SampleTextureInfo</Texture>
+      <Location><X>0</X><Y>0</Y></Location>
+      <Size><CX>128</CX><CY>64</CY></Size>
+      <Hotspot><X>0</X><Y>0</Y></Hotspot>
+      <Duration>1000</Duration>
+    </Frames>
+  </Ui2DAnimation>
+  <StaticAnimation item="SampleStatic">
+    <ScreenID>SampleStatic</ScreenID>
+    <Location><X>20</X><Y>40</Y></Location>
+    <Size><CX>128</CX><CY>64</CY></Size>
+    <Animation>SampleTextureFrame</Animation>
+  </StaticAnimation>
+  <Screen item="TextureTestWindow">
+    <ScreenID>TextureTestWindow</ScreenID>
+    <Location><X>20</X><Y>20</Y></Location>
+    <Size><CX>220</CX><CY>150</CY></Size>
+    <Style_Titlebar>true</Style_Titlebar>
+    <Style_Closebox>true</Style_Closebox>
+    <Pieces>SampleStatic</Pieces>
+  </Screen>
+</XML>

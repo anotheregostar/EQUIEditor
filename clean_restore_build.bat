@@ -1,0 +1,9 @@
+@echo off
+echo Cleaning stale build outputs for EQUI Editor...
+if exist bin rmdir /s /q bin
+if exist obj rmdir /s /q obj
+echo Restoring packages...
+dotnet restore
+echo Building Debug...
+dotnet build -c Debug
+pause
