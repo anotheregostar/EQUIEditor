@@ -326,7 +326,7 @@ public static class EqXmlInspector
         yElement.Value = (currentY + deltaY).ToString();
     }
 
-    public static IReadOnlyList<EqVisualElement> GetVisualElements(XElement previewRoot, bool includePreviewRootLocation = false, bool resolveLayouts = true, bool hideHiddenContainers = true, IReadOnlyDictionary<XElement, string>? activePageByContainer = null)
+    public static IReadOnlyList<EqVisualElement> GetVisualElements(XElement previewRoot, bool includePreviewRootLocation = false, bool resolveLayouts = true, bool hideHiddenContainers = true, IReadOnlyDictionary<XElement, string>? activePageByContainer = null, int? previewRootTitlebarHeight = null)
     {
         var elements = new List<EqVisualElement>();
         if (previewRoot.Document?.Root is null)
@@ -334,8 +334,22 @@ public static class EqXmlInspector
 
         var itemLookup = CreateItemLookup(previewRoot.Document);
         var rootLocation = includePreviewRootLocation ? (GetLocation(previewRoot) ?? (x: 0, y: 0)) : (x: 0, y: 0);
-        var seen = new HashSet<XElement>();
+        var seenDepth = new Dictionary<XElement, int>();
         var drawCounter = 0;
+
+        void AddOrReplaceVisual(EqVisualElement visual, int depth)
+        {
+            // EQ XML sometimes references the same item from both a helper/container screen and
+            // the active page itself. Prefer the shallower/direct placement so helper containers
+            // such as map toolbars do not steal the final preview position.
+            if (seenDepth.TryGetValue(visual.Element, out var existingDepth) && existingDepth < depth)
+                return;
+
+            elements.RemoveAll(v => ReferenceEquals(v.Element, visual.Element));
+            seenDepth[visual.Element] = depth;
+            elements.Add(visual);
+        }
+
 
         if (KnownVisualElements.Contains(previewRoot.Name.LocalName))
         {
@@ -396,38 +410,35 @@ public static class EqXmlInspector
             if (size is not null && !(hideHiddenContainers && nowHidden && !isRoot))
             {
                 var info = CreateInfo(element);
-                if (seen.Add(element))
+                AddOrReplaceVisual(new EqVisualElement
                 {
-                    elements.Add(new EqVisualElement
-                    {
-                        Element = element,
-                        ElementType = element.Name.LocalName,
-                        DisplayName = info.DisplayName.Replace("★ ", ""),
-                        ItemName = info.ItemName,
-                        X = x,
-                        Y = y,
-                        Width = Math.Max(1, size.Value.cx),
-                        Height = Math.Max(1, size.Value.cy),
-                        Text = GetDirectChildValue(element, "Text"),
-                        EqType = GetDirectChildValue(element, "EQType"),
-                        IsPreviewRoot = ReferenceEquals(element, previewRoot),
-                        IsLayoutControlled = isLayoutControlled,
-                        IsHiddenByContainer = nowHidden,
-                        Opacity = GetPreviewOpacity(element, nowHidden),
-                        ParentContainerName = parentName,
-                        LayerHint = GetLayerHint(element, isLayoutControlled, nowHidden),
-                        Notes = note,
-                        HierarchyDepth = Math.Max(0, depth),
-                        DrawOrder = drawCounter++
-                    });
-                }
+                    Element = element,
+                    ElementType = element.Name.LocalName,
+                    DisplayName = info.DisplayName.Replace("★ ", ""),
+                    ItemName = info.ItemName,
+                    X = x,
+                    Y = y,
+                    Width = Math.Max(1, size.Value.cx),
+                    Height = Math.Max(1, size.Value.cy),
+                    Text = GetDirectChildValue(element, "Text"),
+                    EqType = GetDirectChildValue(element, "EQType"),
+                    IsPreviewRoot = ReferenceEquals(element, previewRoot),
+                    IsLayoutControlled = isLayoutControlled,
+                    IsHiddenByContainer = nowHidden,
+                    Opacity = GetPreviewOpacity(element, nowHidden),
+                    ParentContainerName = parentName,
+                    LayerHint = GetLayerHint(element, isLayoutControlled, nowHidden),
+                    Notes = note,
+                    HierarchyDepth = Math.Max(0, depth),
+                    DrawOrder = drawCounter++
+                }, depth);
             }
 
             if (hideHiddenContainers && isHiddenContainer && !isRoot)
                 return;
 
             var childContentLeft = GetContainerContentLeftOffset(element);
-            var childContentTop = GetContainerContentTopOffset(element);
+            var childContentTop = GetContainerContentTopOffset(element, rootTitlebarHeight: isRoot ? previewRootTitlebarHeight : null);
             var childBaseX = x + childContentLeft;
             var childBaseY = y + childContentTop;
             var childParentClientSize = size is null
@@ -453,13 +464,13 @@ public static class EqXmlInspector
             }
 
             foreach (var child in element.Elements().Where(e => KnownVisualElements.Contains(e.Name.LocalName)))
-                AddResolved(child, childBaseX, childBaseY, isRoot: false, isLayoutControlled: false, hiddenByContainer: nowHidden, parentName: GetElementDisplayName(element), note: GetContainerContentTopOffset(element) > 0 ? "Position includes title-bar/client-area offset." : null, parentClientSize: childParentClientSize, depth: depth + 1);
+                AddResolved(child, childBaseX, childBaseY, isRoot: false, isLayoutControlled: false, hiddenByContainer: nowHidden, parentName: GetElementDisplayName(element), note: childContentTop > 0 ? "Position includes root/titlebar client-area offset." : null, parentClientSize: childParentClientSize, depth: depth + 1);
 
             foreach (var referenced in GetAssociatedPieceElements(element, itemLookup, activePageByContainer))
             {
                 // When a Screen owns several Page pieces, EQ normally shows one active tab/page at a time.
                 // The resolver defaults to the first Page to avoid stacking every tab page on top of each other.
-                AddResolved(referenced.Element, childBaseX, childBaseY, isRoot: false, isLayoutControlled: false, hiddenByContainer: nowHidden, parentName: GetElementDisplayName(element), note: CombineNotes(referenced.Note, GetContainerContentTopOffset(element) > 0 ? "Position includes title-bar/client-area offset." : null), parentClientSize: childParentClientSize, depth: depth + 1);
+                AddResolved(referenced.Element, childBaseX, childBaseY, isRoot: false, isLayoutControlled: false, hiddenByContainer: nowHidden, parentName: GetElementDisplayName(element), note: CombineNotes(referenced.Note, childContentTop > 0 ? "Position includes root/titlebar client-area offset." : null), parentClientSize: childParentClientSize, depth: depth + 1);
             }
         }
 
@@ -559,10 +570,10 @@ public static class EqXmlInspector
                 return;
 
             var size = GetAnchorAwareSize(child, null, itemLookup) ?? templateSize;
-            if (size is not null && seen.Add(child))
+            if (size is not null)
             {
                 var info = CreateInfo(child);
-                elements.Add(new EqVisualElement
+                AddOrReplaceVisual(new EqVisualElement
                 {
                     Element = child,
                     ElementType = child.Name.LocalName,
@@ -583,7 +594,7 @@ public static class EqXmlInspector
                     Notes = note,
                     HierarchyDepth = Math.Max(0, depth),
                     DrawOrder = drawCounter++
-                });
+                }, depth);
             }
 
             // A TileLayoutBox often positions Screen/Page pieces. Those positioned Screens/Pages
@@ -718,6 +729,49 @@ public static class EqXmlInspector
             ?? 22, 16, 32);
     }
 
+    private static bool ShouldTabBoxReserveClientTabStrip(XElement tabBox)
+    {
+        var tabHeight = GetTabStripHeight(tabBox);
+        if (tabHeight <= 0)
+            return false;
+
+        var pageElements = GetReferencedTabPages(tabBox).ToList();
+        if (pageElements.Count == 0)
+            return true;
+
+        // If any referenced Page is explicitly located at or below the tab strip, the XML has
+        // already reserved that space. Otherwise the TabBox should contribute the client offset.
+        foreach (var page in pageElements)
+        {
+            var location = GetLocation(page) ?? GetAnchorLocation(page);
+            if (location is not null && location.Value.y >= tabHeight)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static IEnumerable<XElement> GetReferencedTabPages(XElement tabBox)
+    {
+        foreach (var directPage in tabBox.Elements().Where(e => string.Equals(e.Name.LocalName, "Page", StringComparison.OrdinalIgnoreCase)))
+            yield return directPage;
+
+        var root = tabBox.Document?.Root;
+        if (root is null)
+            yield break;
+
+        var itemLookup = CreateItemLookup(tabBox.Document!);
+        foreach (var pageRef in tabBox.Elements().Where(e => string.Equals(e.Name.LocalName, "Pages", StringComparison.OrdinalIgnoreCase)))
+        {
+            var pageName = NormalizePieceName(pageRef.Value);
+            if (string.IsNullOrWhiteSpace(pageName))
+                continue;
+
+            if (itemLookup.TryGetValue(pageName, out var page) && string.Equals(page.Name.LocalName, "Page", StringComparison.OrdinalIgnoreCase))
+                yield return page;
+        }
+    }
+
     private static int GetContainerContentLeftOffset(XElement element)
     {
         if (IsTabBox(element))
@@ -733,13 +787,39 @@ public static class EqXmlInspector
         return 0;
     }
 
-    private static int GetContainerContentTopOffset(XElement element)
+    private static int GetContainerContentTopOffset(XElement element, int? rootTitlebarHeight = null)
     {
         if (IsTabBox(element))
-            return GetTabStripHeight(element) + Math.Max(0, TryParseInt(GetDirectChildValue(element, "ClientOffsetY")) ?? 0);
-        if ((string.Equals(element.Name.LocalName, "Screen", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(element.Name.LocalName, "Page", StringComparison.OrdinalIgnoreCase)))
-            return GetTitleBarHeight(element) + Math.Max(0, TryParseInt(GetDirectChildValue(element, "ClientOffsetY")) ?? 0);
+        {
+            var explicitOffset = TryParseInt(GetDirectChildValue(element, "ClientOffsetY"));
+            if (explicitOffset is not null)
+                return Math.Max(0, explicitOffset.Value);
+
+            // TabBox behaviour varies across EQ UI files:
+            // - Default inventory places the Page itself at Y=22, so adding another tab height
+            //   double-counts the header and pushes the page down.
+            // - Some custom/LastUI files put the Page at Y=0 and rely on the TabBox client area
+            //   to start below the tabs. In that case not adding the tab height makes page
+            //   contents overlap the tab strip.
+            // Treat a Page location at/under the tab strip height as already-reserved, otherwise
+            // reserve the tab strip for child content.
+            return ShouldTabBoxReserveClientTabStrip(element) ? GetTabStripHeight(element) : 0;
+        }
+
+        if (string.Equals(element.Name.LocalName, "Screen", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(element.Name.LocalName, "Page", StringComparison.OrdinalIgnoreCase))
+        {
+            var explicitOffset = Math.Max(0, TryParseInt(GetDirectChildValue(element, "ClientOffsetY")) ?? 0);
+
+            // The WPF renderer resolves template-specific titlebar height from the active
+            // WindowDrawTemplate. Use that same value when offsetting root children so the
+            // layout boxes render from the same client origin as the drawn reserved band.
+            // Nested Screens/Pages/TabBoxes keep their authored coordinates.
+            var titlebarOffset = rootTitlebarHeight.GetValueOrDefault(0);
+
+            return explicitOffset + titlebarOffset;
+        }
+
         return 0;
     }
 
@@ -765,14 +845,14 @@ public static class EqXmlInspector
 
     private static (int x, int y)? GetAnchorAwareLocation(XElement element, (int cx, int cy)? parentClientSize)
     {
-        // If anchor offsets exist, prefer them for preview placement. EQ UIs often keep
-        // Location/Size plus anchor offsets together; the offsets describe where the element
-        // should land inside its parent after anchoring/autostretch.
-        if (HasAnyAnchorOffset(element))
+        // If anchor offsets or AutoStretch are present, prefer EQ-style anchored placement.
+        // This is important for windows like MapViewWnd where TabBox/Page children have no
+        // explicit Size and are expected to fill the parent client area.
+        if (parentClientSize is not null && (HasAnyAnchorOffset(element) || IsAutoStretchElement(element) || IsParentFillingContainer(element)))
         {
-            var anchored = GetAnchoredLocationIgnoringLocation(element, parentClientSize);
+            var anchored = GetAnchorEdges(element, parentClientSize.Value);
             if (anchored is not null)
-                return anchored;
+                return (anchored.Value.left, anchored.Value.top);
         }
 
         return GetLocation(element) ?? GetAnchoredLocation(element, parentClientSize);
@@ -780,6 +860,13 @@ public static class EqXmlInspector
 
     private static (int cx, int cy)? GetAnchorAwareSize(XElement element, (int cx, int cy)? parentClientSize, IReadOnlyDictionary<string, XElement> itemLookup)
     {
+        if (parentClientSize is not null && GetSize(element) is null && (HasAnyAnchorOffset(element) || IsAutoStretchElement(element) || IsParentFillingContainer(element)))
+        {
+            var anchored = GetAnchorEdges(element, parentClientSize.Value);
+            if (anchored is not null)
+                return (Math.Max(1, anchored.Value.right - anchored.Value.left), Math.Max(1, anchored.Value.bottom - anchored.Value.top));
+        }
+
         if (HasAnyAnchorOffset(element))
         {
             var anchored = GetAnchoredSizeIgnoringSize(element, parentClientSize);
@@ -788,6 +875,72 @@ public static class EqXmlInspector
         }
 
         return GetPreviewSize(element, itemLookup) ?? GetAnchoredSize(element, parentClientSize);
+    }
+
+    private static bool IsAutoStretchElement(XElement element) =>
+        string.Equals(GetDirectChildValue(element, "AutoStretch"), "true", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsParentFillingContainer(XElement element) =>
+        string.Equals(element.Name.LocalName, "Page", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(element.Name.LocalName, "TabBox", StringComparison.OrdinalIgnoreCase);
+
+    private static (int left, int top, int right, int bottom)? GetAnchorEdges(XElement element, (int cx, int cy) parentClientSize)
+    {
+        var currentLocation = GetLocation(element) ?? (x: 0, y: 0);
+        var currentSize = GetSize(element);
+
+        var leftValue = TryParseInt(GetDirectChildValue(element, "LeftAnchorOffset"));
+        var rightValue = TryParseInt(GetDirectChildValue(element, "RightAnchorOffset"));
+        var topValue = TryParseInt(GetDirectChildValue(element, "TopAnchorOffset"));
+        var bottomValue = TryParseInt(GetDirectChildValue(element, "BottomAnchorOffset"));
+
+        var leftAnchorToLeft = !string.Equals(GetDirectChildValue(element, "LeftAnchorToLeft"), "false", StringComparison.OrdinalIgnoreCase);
+        var rightAnchorToLeft = string.Equals(GetDirectChildValue(element, "RightAnchorToLeft"), "true", StringComparison.OrdinalIgnoreCase);
+        var topAnchorToTop = !string.Equals(GetDirectChildValue(element, "TopAnchorToTop"), "false", StringComparison.OrdinalIgnoreCase);
+        var bottomAnchorToTop = string.Equals(GetDirectChildValue(element, "BottomAnchorToTop"), "true", StringComparison.OrdinalIgnoreCase);
+
+        var left = leftValue is null
+            ? currentLocation.x
+            : leftAnchorToLeft ? leftValue.Value : parentClientSize.cx - leftValue.Value;
+
+        var top = topValue is null
+            ? currentLocation.y
+            : topAnchorToTop ? topValue.Value : parentClientSize.cy - topValue.Value;
+
+        int right;
+        if (rightValue is not null)
+            right = rightAnchorToLeft ? rightValue.Value : parentClientSize.cx - rightValue.Value;
+        else if (currentSize is not null)
+            right = left + currentSize.Value.cx;
+        else
+            right = parentClientSize.cx;
+
+        int bottom;
+        if (bottomValue is not null)
+            bottom = bottomAnchorToTop ? bottomValue.Value : parentClientSize.cy - bottomValue.Value;
+        else if (currentSize is not null)
+            bottom = top + currentSize.Value.cy;
+        else
+            bottom = parentClientSize.cy;
+
+        // Keep preview-only anchor calculations inside the parent client bounds. EQ clips
+        // children to their owning window/page; without this, helper controls with large
+        // bottom offsets, such as MapViewWnd's toolbar, make the preview look exploded.
+        left = Math.Clamp(left, 0, parentClientSize.cx);
+        right = Math.Clamp(right, 0, parentClientSize.cx);
+        top = Math.Clamp(top, 0, parentClientSize.cy);
+        bottom = Math.Clamp(bottom, 0, parentClientSize.cy);
+
+        if (right <= left && currentSize is not null)
+            right = Math.Clamp(left + Math.Max(1, currentSize.Value.cx), left + 1, parentClientSize.cx);
+        if (bottom <= top && currentSize is not null)
+            bottom = Math.Clamp(top + Math.Max(1, currentSize.Value.cy), top + 1, parentClientSize.cy);
+        if (right <= left)
+            right = Math.Min(parentClientSize.cx, left + 1);
+        if (bottom <= top)
+            bottom = Math.Min(parentClientSize.cy, top + 1);
+
+        return (left, top, right, bottom);
     }
 
     private static (int x, int y)? GetAnchoredLocationIgnoringLocation(XElement element, (int cx, int cy)? parentClientSize)

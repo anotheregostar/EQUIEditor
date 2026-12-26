@@ -10,12 +10,12 @@
     <AssemblyName>EQUIEditor</AssemblyName>
     <Product>EQUI Editor</Product>
     <RootNamespace>EQUILayoutStudio</RootNamespace>
-    <Version>3.0.4</Version>
-    <FileVersion>3.0.4.0</FileVersion>
-    <AssemblyVersion>3.0.4.0</AssemblyVersion>
+    <Version>3.0.39</Version>
+    <FileVersion>3.0.39.0</FileVersion>
+    <AssemblyVersion>3.0.39.0</AssemblyVersion>
     <Authors>https://github.com/anotheregostar</Authors>
     <Company>https://github.com/anotheregostar</Company>
-    <Description>EQUI Editor 3.0.4 fixes Resource Trace double-click resolution so clicked template/animation references open their own XML instead of the selected element XML.</Description>
+    <Description>EQUI Editor 3.0.34 removes synthetic selected/inactive tab colouring and titlebar-style tab outlines so TabBorderTemplate rendering comes from source frame pieces.</Description>
       <ApplicationIcon>Assets\EQUIEditorIcon.ico</ApplicationIcon>
   </PropertyGroup>
 

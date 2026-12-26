@@ -679,7 +679,7 @@ public partial class MainWindow : Window
     {
         var suffix = _hasUnsavedChanges ? " *" : "";
         var filePart = string.IsNullOrWhiteSpace(_currentFilePath) ? "No file" : IOPath.GetFileName(_currentFilePath);
-        Title = $"EQUI Editor 3.0.4 - {filePart}{suffix}";
+        Title = $"EQUI Editor 3.0.39 - {filePart}{suffix}";
     }
 
     private void UpdateWorkingFileHeader(string filePath)
@@ -1667,12 +1667,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        var previewRootSize = EqXmlInspector.GetElementSize(previewRoot);
+        var previewRootTitlebarHeight = HasTrueResolvedStyle(previewRoot, "Style_Titlebar")
+            ? GetPreviewTitleBarHeight(previewRoot, previewRootSize?.cy ?? 0)
+            : 0;
+
         var visualElements = EqXmlInspector.GetVisualElements(
                 previewRoot,
-                includePreviewRootLocation: true,
+                includePreviewRootLocation: false,
                 resolveLayouts: ResolveLayoutsCheckBox?.IsChecked != false,
                 hideHiddenContainers: HideHiddenContainersCheckBox?.IsChecked == true,
-                activePageByContainer: _activePageByContainer)
+                activePageByContainer: _activePageByContainer,
+                previewRootTitlebarHeight: previewRootTitlebarHeight)
             .Where(v => !_hiddenElements.Contains(v.Element))
             .ToList();
         if (visualElements.Count == 0)
@@ -1685,10 +1691,15 @@ public partial class MainWindow : Window
 
         PreviewSummary.Text = $"Previewing {EqXmlInspector.GetDisplayName(previewRoot)} | Rendered visual boxes: {visualElements.Count}";
 
-        var minLeft = visualElements.Min(e => e.X);
-        var minTop = visualElements.Min(e => e.Y);
-        var maxRight = visualElements.Max(e => e.X + e.Width);
-        var maxBottom = visualElements.Max(e => e.Y + e.Height);
+        var rootChromeTop = GetPreviewRootChromeTop(previewRoot, visualElements);
+
+        // Root titlebar/chrome is reserved inside the root Screen size. The resolver has
+        // already shifted only the root's child origin into the client area, so fitting uses
+        // the normal visual bounds without adding any extra height above the XML window.
+        var minLeft = visualElements.Min(e => GetPreviewDisplayX(e, previewRoot));
+        var minTop = visualElements.Min(e => GetPreviewDisplayY(e, previewRoot, rootChromeTop));
+        var maxRight = visualElements.Max(e => GetPreviewDisplayX(e, previewRoot) + GetPreviewDisplayWidth(e, previewRoot));
+        var maxBottom = visualElements.Max(e => GetPreviewDisplayY(e, previewRoot, rootChromeTop) + GetPreviewDisplayHeight(e, previewRoot, rootChromeTop));
         var visualOffsetX = PreviewCanvasPadding - Math.Min(0, minLeft);
         var visualOffsetY = PreviewCanvasPadding - Math.Min(0, minTop);
         PreviewCanvas.Width = Math.Max(800, (maxRight - Math.Min(0, minLeft)) + (PreviewCanvasPadding * 2));
@@ -1697,14 +1708,16 @@ public partial class MainWindow : Window
         if (ShowGridCheckBox?.IsChecked == true)
             DrawGrid(PreviewCanvas.Width, PreviewCanvas.Height);
 
+        DrawRootTitlebarReservedBand(previewRoot, visualElements, visualOffsetX, visualOffsetY, rootChromeTop);
+
         foreach (var visual in visualElements.OrderBy(v => GetPreviewZIndex(v)).ThenBy(v => v.DrawOrder))
         {
             var border = CreatePreviewBox(visual);
             _previewBoxesByElement[visual.Element] = border;
             _visualsByElement[visual.Element] = visual;
             PreviewCanvas.Children.Add(border);
-            Canvas.SetLeft(border, visual.X + visualOffsetX);
-            Canvas.SetTop(border, visual.Y + visualOffsetY);
+            Canvas.SetLeft(border, GetPreviewDisplayX(visual, previewRoot) + visualOffsetX);
+            Canvas.SetTop(border, GetPreviewDisplayY(visual, previewRoot, rootChromeTop) + visualOffsetY);
             Panel.SetZIndex(border, GetPreviewZIndex(visual));
         }
 
@@ -1720,6 +1733,40 @@ public partial class MainWindow : Window
         RefreshPhase2QaSummary(showStatus: false);
         HighlightSelectedPreviewElements();
     }
+
+
+    private int GetPreviewRootChromeTop(XElement? previewRoot, IReadOnlyCollection<EqVisualElement>? visualElements)
+    {
+        if (previewRoot is null)
+            return 0;
+
+        if (!HasTrueResolvedStyle(previewRoot, "Style_Titlebar"))
+            return 0;
+
+        var rootVisual = visualElements?.FirstOrDefault(v => ReferenceEquals(v.Element, previewRoot));
+        var height = rootVisual?.Height ?? (EqXmlInspector.GetElementSize(previewRoot)?.cy ?? 0);
+        return GetPreviewTitleBarHeight(previewRoot, height);
+    }
+
+    private static bool IsPreviewRootVisual(EqVisualElement visual, XElement? previewRoot) =>
+        previewRoot is not null && ReferenceEquals(visual.Element, previewRoot);
+
+    private double GetPreviewDisplayX(EqVisualElement visual, XElement? previewRoot) => visual.X;
+
+    private double GetPreviewDisplayY(EqVisualElement visual, XElement? previewRoot, int rootChromeTop) =>
+        // The resolver applies the root titlebar/client-area offset once to the root
+        // children. Rendering should not add another display-only titlebar offset.
+        visual.Y;
+
+    private double GetPreviewDisplayWidth(EqVisualElement visual, XElement? previewRoot) => visual.Width;
+
+    private double GetPreviewDisplayHeight(EqVisualElement visual, XElement? previewRoot, int rootChromeTop) =>
+        visual.Height;
+
+    private bool ShouldDrawRootTitlebarAboveLayout(EqVisualElement visual) =>
+        visual.IsPreviewRoot
+        && string.Equals(visual.ElementType, "Screen", StringComparison.OrdinalIgnoreCase)
+        && HasTrueResolvedStyle(visual.Element, "Style_Titlebar");
 
     private static bool IsLargeContainerElement(string elementType)
     {
@@ -1749,6 +1796,9 @@ public partial class MainWindow : Window
 
     private static Brush CreateFlatTabPageBackgroundBrush() =>
         new SolidColorBrush(Color.FromRgb(12, 12, 14));
+
+    private static Brush CreateTabStripBandBackgroundBrush() =>
+        Brushes.Transparent;
 
 
     private static int GetPreviewZIndex(EqVisualElement visual)
@@ -1791,8 +1841,8 @@ public partial class MainWindow : Window
 
         var border = new Border
         {
-            Width = visual.Width,
-            Height = visual.Height,
+            Width = GetPreviewDisplayWidth(visual, _currentPreviewRoot),
+            Height = GetPreviewDisplayHeight(visual, _currentPreviewRoot, GetPreviewRootChromeTop(_currentPreviewRoot, null)),
             BorderThickness = visual.IsPreviewRoot ? new Thickness(2) : new Thickness(1),
             BorderBrush = GetBrushForElementType(visual.ElementType),
             // Layout mode uses editor-color overlays. Preview/Hybrid modes let the EQ-like
@@ -1839,12 +1889,65 @@ public partial class MainWindow : Window
         var textureText = string.IsNullOrWhiteSpace(textureLabel)
             ? string.Empty
             : $"\nTextureReference={textureLabel}\nTextureFile={(textureFile is null ? "not found" : textureFile)}";
-        var text = $"{visual.DisplayName}\nX={visual.X}, Y={visual.Y}, W={visual.Width}, H={visual.Height}\nMode={GetPreviewMode()}\nLayer={visual.LayerHint ?? ""}\nOpacity={visual.Opacity:0.##}\nLayoutControlled={visual.IsLayoutControlled}{parent}{notes}\nTextColor={NormalizeTraceValue(textColor)}\nFont={NormalizeTraceValue(font)}\nAlign={align}{textureText}\n\n{FormatRenderDescriptorTooltip(descriptor)}";
+        var xmlLoc = EqXmlInspector.GetElementLocation(visual.Element);
+        var xmlSize = EqXmlInspector.GetElementSize(visual.Element);
+        var xmlLine = xmlLoc is not null || xmlSize is not null
+            ? $"XML: X={xmlLoc?.x.ToString() ?? ""}, Y={xmlLoc?.y.ToString() ?? ""}, W={xmlSize?.cx.ToString() ?? ""}, H={xmlSize?.cy.ToString() ?? ""}\n"
+            : string.Empty;
+        var previewLine = $"Preview: X={visual.X}, Y={visual.Y}, W={visual.Width}, H={visual.Height}";
+        var labelAlignNote = string.Equals(visual.ElementType, "Label", StringComparison.OrdinalIgnoreCase)
+            ? "\nLabelAlignNote=AlignCenter/AlignRight affect horizontal text alignment only; preview uses top/baseline vertical placement."
+            : string.Empty;
+        var buttonAlignNote = string.Equals(visual.ElementType, "Button", StringComparison.OrdinalIgnoreCase)
+            ? "\nButtonAlignNote=Buttons default to centered text; decal/coin buttons reserve decal space and right-align the remaining text area unless AlignCenter/AlignRight is explicit."
+            : string.Empty;
+        var text = $"{visual.DisplayName}\n{xmlLine}{previewLine}\nMode={GetPreviewMode()}\nLayer={visual.LayerHint ?? ""}\nOpacity={visual.Opacity:0.##}\nLayoutControlled={visual.IsLayoutControlled}{parent}{notes}\nTextColor={NormalizeTraceValue(textColor)}\nFont={NormalizeTraceValue(font)}\nAlign={align}{labelAlignNote}{textureText}\n\n{FormatRenderDescriptorTooltip(descriptor)}";
         return CreateFormattedTraceTextBlock(text, forTooltip: true);
     }
 
     private UIElement CreateLayoutModeContent(EqVisualElement visual)
     {
+        if (string.Equals(visual.ElementType, "TabBox", StringComparison.OrdinalIgnoreCase))
+        {
+            var tabHeight = GetPreviewTabStripHeight(visual.Element);
+            var grid = new Grid { IsHitTestVisible = false, ClipToBounds = true };
+
+            grid.Children.Add(new Border
+            {
+                Height = tabHeight,
+                VerticalAlignment = VerticalAlignment.Top,
+                Background = new SolidColorBrush(Color.FromArgb(44, 255, 170, 0)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(230, 255, 170, 0)),
+                BorderThickness = new Thickness(1),
+                ToolTip = "Reserved TabBox header/tab strip area. Page child coordinates start below this strip."
+            });
+
+            grid.Children.Add(new TextBlock
+            {
+                Text = "Tabs reserved",
+                Foreground = Brushes.Gainsboro,
+                FontSize = 10,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(4, 1, 4, 0),
+                VerticalAlignment = VerticalAlignment.Top,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                IsHitTestVisible = false
+            });
+
+            grid.Children.Add(new TextBlock
+            {
+                Text = CreatePreviewLabel(visual),
+                Foreground = Brushes.White,
+                FontSize = 11,
+                Margin = new Thickness(3, tabHeight + 2, 3, 1),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Top,
+                IsHitTestVisible = false
+            });
+
+            return grid;
+        }
+
         return new TextBlock
         {
             Text = CreatePreviewLabel(visual),
@@ -2123,10 +2226,14 @@ public partial class MainWindow : Window
         var transparent = HasTrueResolvedStyle(visual.Element, "Style_Transparent");
         var titlebar = HasTrueResolvedStyle(visual.Element, "Style_Titlebar");
         var closebox = HasTrueResolvedStyle(visual.Element, "Style_Closebox");
+        var qmarkbox = HasTrueResolvedStyle(visual.Element, "Style_Qmarkbox");
         var minimizebox = HasTrueResolvedStyle(visual.Element, "Style_Minimizebox");
         var borderStyle = HasTrueResolvedStyle(visual.Element, "Style_Border") || titlebar || closebox || minimizebox;
         var titleHeight = titlebar ? GetPreviewTitleBarHeight(visual.Element, visual.Height) : 0;
         var tabHeight = string.Equals(visual.ElementType, "TabBox", StringComparison.OrdinalIgnoreCase) ? GetPreviewTabStripHeight(visual.Element) : 0;
+
+        if (ShouldDrawRootTitlebarAboveLayout(visual))
+            return CreateRootTitlebarAboveLayoutContainerPreview(visual, showEditorLabel, transparent, closebox, minimizebox, borderStyle, titleHeight);
 
         var explicitBackground = CreateContainerBackgroundBrush(visual.Element);
         grid.Background = IsTabOrPagePreviewElement(visual)
@@ -2174,7 +2281,7 @@ public partial class MainWindow : Window
                 Foreground = Brushes.Gainsboro,
                 FontSize = 10,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(6, 1, closebox || minimizebox ? 36 : 6, 1),
+                Margin = new Thickness(6, 1, closebox || qmarkbox || minimizebox ? 60 : 6, 1),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false
@@ -2182,7 +2289,7 @@ public partial class MainWindow : Window
             grid.Children.Add(title);
         }
 
-        if ((closebox || minimizebox) && visual.Width >= 35 && visual.Height >= 14)
+        if ((closebox || qmarkbox || minimizebox) && visual.Width >= 35 && visual.Height >= 14)
         {
             var buttons = new StackPanel
             {
@@ -2192,6 +2299,7 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, Math.Max(2, titleHeight > 0 ? 4 : 2), 4, 0),
                 IsHitTestVisible = false
             };
+            if (qmarkbox) buttons.Children.Add(CreateWindowGlyph("?"));
             if (minimizebox) buttons.Children.Add(CreateWindowGlyph("_"));
             if (closebox) buttons.Children.Add(CreateWindowGlyph("X"));
             grid.Children.Add(buttons);
@@ -2204,7 +2312,7 @@ public partial class MainWindow : Window
                 Height = tabHeight,
                 Margin = new Thickness(0, titleHeight, 0, 0),
                 VerticalAlignment = VerticalAlignment.Top,
-                Background = CreateFlatTabPageBackgroundBrush(),
+                Background = CreateTabStripBandBackgroundBrush(),
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 IsHitTestVisible = false
@@ -2229,10 +2337,197 @@ public partial class MainWindow : Window
         return grid;
     }
 
-    private static int GetPreviewTitleBarHeight(XElement element, int visualHeight)
+
+    private void DrawRootTitlebarReservedBand(XElement? previewRoot, IReadOnlyCollection<EqVisualElement> visualElements, double visualOffsetX, double visualOffsetY, int titleHeight)
     {
-        var raw = TryParseIntLocal(GetDirectChildText(element, "TitleBarHeight")) ?? 22;
-        return Math.Clamp(raw, 16, Math.Max(16, Math.Min(32, Math.Max(16, visualHeight / 3))));
+        if (previewRoot is null || titleHeight <= 0)
+            return;
+
+        var rootVisual = visualElements.FirstOrDefault(v => ReferenceEquals(v.Element, previewRoot));
+        if (rootVisual is null)
+            return;
+
+        var mode = GetPreviewMode();
+        var isLayout = mode.Equals("Layout", StringComparison.OrdinalIgnoreCase);
+        var closebox = HasTrueResolvedStyle(previewRoot, "Style_Closebox");
+        var qmarkbox = HasTrueResolvedStyle(previewRoot, "Style_Qmarkbox");
+        var minimizebox = HasTrueResolvedStyle(previewRoot, "Style_Minimizebox");
+
+        var title = new Border
+        {
+            Width = Math.Max(1, rootVisual.Width),
+            Height = titleHeight,
+            Background = isLayout
+                ? new SolidColorBrush(Color.FromArgb(48, 255, 170, 0))
+                : CreateTemplateAwareBrush(previewRoot, Color.FromRgb(68, 68, 72), Color.FromRgb(32, 32, 36)),
+            BorderBrush = isLayout
+                ? new SolidColorBrush(Color.FromArgb(240, 255, 170, 0))
+                : new SolidColorBrush(Color.FromArgb(220, 135, 135, 135)),
+            BorderThickness = isLayout ? new Thickness(2) : new Thickness(1),
+            CornerRadius = new CornerRadius(3, 3, 0, 0),
+            IsHitTestVisible = false,
+            ToolTip = "Reserved titlebar chrome area inside the root Screen size. Root child layout starts below this band."
+        };
+
+        title.Child = new TextBlock
+        {
+            Text = isLayout ? "Titlebar reserved" : (GetDirectChildText(previewRoot, "Text") ?? previewRoot.Attribute("item")?.Value ?? "Titlebar"),
+            Foreground = Brushes.Gainsboro,
+            FontSize = 10,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(6, 1, closebox || qmarkbox || minimizebox ? 60 : 6, 1),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        };
+
+        var chromeLeft = rootVisual.X + visualOffsetX;
+        var chromeTop = rootVisual.Y + visualOffsetY;
+
+        PreviewCanvas.Children.Add(title);
+        Canvas.SetLeft(title, chromeLeft);
+        Canvas.SetTop(title, chromeTop);
+        // Draw titlebar chrome above the root background so preview mode does not let
+        // the main window background bleed into the titlebar. Child controls still have
+        // higher z-order than the root container, so this only affects root chrome.
+        Panel.SetZIndex(title, Math.Max(0, GetPreviewZIndex(rootVisual) + 1));
+
+        if ((closebox || qmarkbox || minimizebox) && rootVisual.Width >= 35 && !isLayout)
+        {
+            var buttons = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                IsHitTestVisible = false
+            };
+            if (qmarkbox) buttons.Children.Add(CreateWindowGlyph("?"));
+            if (minimizebox) buttons.Children.Add(CreateWindowGlyph("_"));
+            if (closebox) buttons.Children.Add(CreateWindowGlyph("X"));
+
+            var buttonCount = (closebox ? 1 : 0) + (qmarkbox ? 1 : 0) + (minimizebox ? 1 : 0);
+            var buttonWidth = Math.Max(0, (buttonCount * 16) + 4);
+            var rightInset = 4.0;
+
+            PreviewCanvas.Children.Add(buttons);
+            Canvas.SetLeft(buttons, chromeLeft + Math.Max(0, rootVisual.Width - buttonWidth - rightInset));
+            Canvas.SetTop(buttons, chromeTop + Math.Max(0, (titleHeight - 12) / 2.0));
+            Panel.SetZIndex(buttons, Math.Max(0, GetPreviewZIndex(rootVisual)) + 2);
+        }
+    }
+
+    private UIElement CreateRootTitlebarAboveLayoutContainerPreview(
+        EqVisualElement visual,
+        bool showEditorLabel,
+        bool transparent,
+        bool closebox,
+        bool minimizebox,
+        bool borderStyle,
+        int titleHeight)
+    {
+        // Root Screen is the authored outer window size. The titlebar band is drawn
+        // separately by DrawRootTitlebarReservedBand, and direct root children are
+        // resolved into the client area by EqXmlInspector. Keep the root background out
+        // of the titlebar band so preview mode matches the layout-mode reserved band.
+        var content = new Grid { IsHitTestVisible = false, ClipToBounds = true, Background = Brushes.Transparent };
+        var explicitBackground = CreateContainerBackgroundBrush(visual.Element);
+        var clientBrush = explicitBackground
+            ?? (transparent
+                ? new SolidColorBrush(Color.FromArgb(16, 30, 30, 30))
+                : CreateTemplateAwareBrush(visual.Element, Color.FromRgb(43, 43, 43), Color.FromRgb(25, 25, 25)));
+
+        // Draw the outer border/frame across the full authored root size, but leave the
+        // filled client background below the resolved titlebar height.
+        var framePlan = BuildNineSliceRenderPlan(visual);
+        content.Children.Add(CreateNineSliceFrameChrome(visual, framePlan, titlebar: false, titleHeight: 0, tabHeight: 0, borderStyle: borderStyle));
+
+        if (visual.Height > titleHeight + 2)
+        {
+            content.Children.Add(new Border
+            {
+                Margin = new Thickness(0, titleHeight, 0, 0),
+                Background = clientBrush,
+                BorderBrush = new SolidColorBrush(Color.FromArgb(120, 80, 80, 86)),
+                BorderThickness = new Thickness(borderStyle ? 1 : 0, 0, borderStyle ? 1 : 0, borderStyle ? 1 : 0),
+                IsHitTestVisible = false
+            });
+        }
+
+        if (!string.IsNullOrWhiteSpace(GetEffectiveDrawTemplateName(visual.Element)))
+            AddTemplateBadge(content, visual);
+        AddRenderWarningBadges(content, visual);
+
+        if (visual.IsLayoutControlled && !GetPreviewMode().Equals("Preview", StringComparison.OrdinalIgnoreCase))
+            content.Children.Add(CreateLayoutControlledBadge());
+
+        if (showEditorLabel)
+            content.Children.Add(CreateOverlayLabel(visual));
+
+        return content;
+    }
+
+    private int GetPreviewTitleBarHeight(XElement element, int visualHeight)
+    {
+        // Prefer the resolved WindowDrawTemplate titlebar art height when possible.
+        // Example: WDT_StandardSolid -> Titlebar/Middle SolidTitle -> Ui2DAnimation Frames/Size/CY = 16.
+        var raw = TryParseIntLocal(GetDirectChildText(element, "TitleBarHeight"))
+            ?? TryResolveTitlebarHeightFromWindowDrawTemplate(element)
+            ?? 22;
+
+        return Math.Clamp(raw, 1, Math.Max(1, Math.Min(64, Math.Max(1, visualHeight / 3))));
+    }
+
+    private int? TryResolveTitlebarHeightFromWindowDrawTemplate(XElement element)
+    {
+        if (!HasTrueResolvedStyle(element, "Style_Titlebar"))
+            return null;
+
+        var template = ResolveDrawTemplateElement(element);
+        if (template is null)
+            return null;
+
+        var titlebar = template.Elements().FirstOrDefault(e => IsElementNamed(e, "Titlebar"));
+        if (titlebar is null)
+            return null;
+
+        foreach (var field in new[] { "Middle", "Right", "Left" })
+        {
+            var reference = GetDirectChildText(titlebar, field);
+            if (string.IsNullOrWhiteSpace(reference))
+                continue;
+
+            var animation = ResolveItemElement(reference);
+            var height = TryGetAnimationFrameHeight(animation);
+            if (height is > 0)
+                return height.Value;
+        }
+
+        return null;
+    }
+
+    private static int? TryGetAnimationFrameHeight(XElement? animationElement)
+    {
+        if (animationElement is null)
+            return null;
+
+        var direct = EqXmlInspector.GetElementSize(animationElement);
+        if (direct?.cy > 0)
+            return direct.Value.cy;
+
+        var frame = animationElement.Elements().FirstOrDefault(e => IsElementNamed(e, "Frames"))
+            ?? animationElement.Descendants().FirstOrDefault(e => IsElementNamed(e, "Frames"));
+
+        var frameSize = frame is null ? null : EqXmlInspector.GetElementSize(frame);
+        if (frameSize?.cy > 0)
+            return frameSize.Value.cy;
+
+        var size = animationElement.Descendants().FirstOrDefault(e => IsElementNamed(e, "Size"));
+        if (size is not null)
+        {
+            var cy = TryParseIntLocal(GetDirectChildText(size, "CY"));
+            if (cy is > 0)
+                return cy.Value;
+        }
+
+        return null;
     }
 
     private static int GetPreviewTabStripHeight(XElement element)
@@ -2250,8 +2545,11 @@ public partial class MainWindow : Window
 
     private Brush CreateTabHeaderBrush(EqVisualElement visual, bool selected)
     {
-        // Final Phase 2: prefer resolved tab/page textures only if explicitly available,
-        // otherwise use flat EQ-like tab colours. Avoid seeded gradients for tab surfaces.
+        var templateBrush = CreateTabBorderTemplateCenterBrush(visual.Element, selected);
+        if (templateBrush is not null)
+            return templateBrush;
+
+        // Final Phase 2 fallback: use flat EQ-like tab colours. Avoid seeded gradients for tab surfaces.
         var texture = TryCreateRealTextureBrush(visual.Element);
         if (texture is not null && selected)
             return texture;
@@ -2259,6 +2557,314 @@ public partial class MainWindow : Window
         return selected
             ? new SolidColorBrush(Color.FromRgb(52, 46, 32))
             : new SolidColorBrush(Color.FromRgb(22, 22, 26));
+    }
+
+    private XElement? ResolveTabBorderTemplateElement(XElement tabBoxElement)
+    {
+        var name = GetDirectChildText(tabBoxElement, "TabBorderTemplate");
+        if (string.IsNullOrWhiteSpace(name))
+            name = GetResolvedTemplateChildText(tabBoxElement, "TabBorderTemplate");
+
+        return ResolveItemElement(name);
+    }
+
+    private Brush? CreateTabBorderTemplateCenterBrush(XElement tabBoxElement, bool selected)
+    {
+        var template = ResolveTabBorderTemplateElement(tabBoxElement);
+        if (template is null)
+            return null;
+
+        // Prefer center/middle-ish pieces, then fall back through common frame names.
+        foreach (var field in new[]
+                 {
+                     "Middle", "Center", "Background",
+                     "Top", "Bottom", "Left", "Right",
+                     "TopLeft", "TopRight", "BottomLeft", "BottomRight"
+                 })
+        {
+            var part = ResolveFrameTemplatePart(template, field);
+            if (part?.Image is not null)
+                return new ImageBrush(part.Image)
+                {
+                    Stretch = Stretch.Fill,
+                    AlignmentX = AlignmentX.Left,
+                    AlignmentY = AlignmentY.Top
+                };
+        }
+
+        return null;
+    }
+
+    private Brush? CreateTabTemplateInteriorBrush(EqVisualElement visual, bool selected)
+    {
+        // Do not synthesize selected/inactive tab colouring when a TabBorderTemplate
+        // is present. If the template exposes an actual face/background piece, use it;
+        // otherwise leave the tab face transparent so the page/window background shows
+        // through just as EQ's source art implies.
+        return CreateTabBorderTemplateCenterBrush(visual.Element, selected);
+    }
+
+    private double GetTabTemplateInteriorOpacity(EqVisualElement visual, bool selected)
+    {
+        return 1.0;
+    }
+
+    private double GetTabBorderTemplateEdgeSize(XElement tabBoxElement)
+    {
+        var template = ResolveTabBorderTemplateElement(tabBoxElement);
+        if (template is null)
+            return 3.0;
+
+        var topLeft = ResolveFrameTemplatePart(template, "TopLeft");
+        var top = ResolveFrameTemplatePart(template, "Top");
+        var left = ResolveFrameTemplatePart(template, "Left") ?? ResolveFrameTemplatePart(template, "LeftTop") ?? ResolveFrameTemplatePart(template, "LeftBottom");
+
+        if (topLeft?.Image is BitmapSource tl)
+            return Math.Max(1, Math.Min(6, Math.Max(tl.PixelWidth, tl.PixelHeight)));
+        if (top?.Image is BitmapSource t)
+            return Math.Max(1, Math.Min(6, t.PixelHeight));
+        if (left?.Image is BitmapSource l)
+            return Math.Max(1, Math.Min(6, l.PixelWidth));
+
+        return 3.0;
+    }
+
+    private RenderTexturePart? ResolveFrameTemplatePart(XElement frameTemplate, string fieldName)
+    {
+        var value = GetDirectChildText(frameTemplate, fieldName);
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        return ResolveRenderTexturePart(value, $"FrameTemplate/{frameTemplate.Attribute("item")?.Value}/{fieldName}");
+    }
+
+    private static double GetFramePartWidth(RenderTexturePart? part, double fallback = 3.0)
+    {
+        return part?.Image is BitmapSource image
+            ? Math.Max(1.0, image.PixelWidth)
+            : fallback;
+    }
+
+    private static double GetFramePartHeight(RenderTexturePart? part, double fallback = 3.0)
+    {
+        return part?.Image is BitmapSource image
+            ? Math.Max(1.0, image.PixelHeight)
+            : fallback;
+    }
+
+
+    private static double MaxFramePartWidth(double fallback, params RenderTexturePart?[] parts)
+    {
+        var max = fallback;
+        foreach (var part in parts)
+            max = Math.Max(max, GetFramePartWidth(part, fallback));
+        return max;
+    }
+
+    private static double MaxFramePartHeight(double fallback, params RenderTexturePart?[] parts)
+    {
+        var max = fallback;
+        foreach (var part in parts)
+            max = Math.Max(max, GetFramePartHeight(part, fallback));
+        return max;
+    }
+
+    private void AddFramePart(Grid grid, RenderTexturePart? part, int row, int column, Stretch stretch = Stretch.Fill)
+    {
+        if (part?.Image is null)
+            return;
+
+        var image = new Image
+        {
+            Source = part.Image,
+            Stretch = stretch,
+            IsHitTestVisible = false,
+            SnapsToDevicePixels = true,
+            UseLayoutRounding = true
+        };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.NearestNeighbor);
+        Grid.SetRow(image, row);
+        Grid.SetColumn(image, column);
+        grid.Children.Add(image);
+    }
+
+    private void AddFramePart(Grid grid, RenderTexturePart? part, int row, int column, int columnSpan, Stretch stretch = Stretch.Fill)
+    {
+        if (part?.Image is null)
+            return;
+
+        var image = new Image
+        {
+            Source = part.Image,
+            Stretch = stretch,
+            IsHitTestVisible = false,
+            SnapsToDevicePixels = true,
+            UseLayoutRounding = true
+        };
+        RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.NearestNeighbor);
+        Grid.SetRow(image, row);
+        Grid.SetColumn(image, column);
+        Grid.SetColumnSpan(image, Math.Max(1, columnSpan));
+        grid.Children.Add(image);
+    }
+
+    private UIElement CreateTabBorderTemplateChrome(XElement tabBoxElement, bool selected)
+    {
+        var template = ResolveTabBorderTemplateElement(tabBoxElement);
+        if (template is null)
+            return new Grid { IsHitTestVisible = false };
+
+        var topLeft = ResolveFrameTemplatePart(template, "TopLeft");
+        var top = ResolveFrameTemplatePart(template, "Top");
+        var topRight = ResolveFrameTemplatePart(template, "TopRight");
+
+        var leftTop = ResolveFrameTemplatePart(template, "LeftTop") ?? ResolveFrameTemplatePart(template, "Left");
+        var left = ResolveFrameTemplatePart(template, "Left") ?? leftTop ?? ResolveFrameTemplatePart(template, "LeftBottom");
+        var leftBottom = ResolveFrameTemplatePart(template, "LeftBottom") ?? left;
+        var rightTop = ResolveFrameTemplatePart(template, "RightTop") ?? ResolveFrameTemplatePart(template, "Right");
+        var right = ResolveFrameTemplatePart(template, "Right") ?? rightTop ?? ResolveFrameTemplatePart(template, "RightBottom");
+        var rightBottom = ResolveFrameTemplatePart(template, "RightBottom") ?? right;
+
+        var bottomLeft = ResolveFrameTemplatePart(template, "BottomLeft");
+        var bottom = ResolveFrameTemplatePart(template, "Bottom");
+        var bottomRight = ResolveFrameTemplatePart(template, "BottomRight");
+
+        var fallbackEdge = GetTabBorderTemplateEdgeSize(tabBoxElement);
+
+        // EQ tab frames are not a simple 3-column frame. TopLeft/TopRight can be wider
+        // cap pieces, while the actual Left/Right rails are usually narrow fixed-width
+        // strips, for example 4 px in FT_DefTabBorder. Use a 5-column layout:
+        //   rail | cap remainder | stretchy middle | cap remainder | rail
+        // This lets TopLeft/TopRight keep their full cap width while Left/Right stay
+        // fixed at the rail width and align to the outer edges. The Top piece stretches
+        // only between the full top corner caps, not underneath them.
+        var leftRailWidth = GetFramePartWidth(left, 0);
+        if (leftRailWidth <= 0) leftRailWidth = GetFramePartWidth(leftTop, 0);
+        if (leftRailWidth <= 0) leftRailWidth = fallbackEdge;
+
+        var rightRailWidth = GetFramePartWidth(right, 0);
+        if (rightRailWidth <= 0) rightRailWidth = GetFramePartWidth(rightTop, 0);
+        if (rightRailWidth <= 0) rightRailWidth = fallbackEdge;
+
+        var topLeftWidth = GetFramePartWidth(topLeft, leftRailWidth);
+        var topRightWidth = GetFramePartWidth(topRight, rightRailWidth);
+        var leftCapRemainder = Math.Max(0.0, topLeftWidth - leftRailWidth);
+        var rightCapRemainder = Math.Max(0.0, topRightWidth - rightRailWidth);
+
+        var topEdgeHeight = Math.Max(Math.Max(GetFramePartHeight(topLeft, fallbackEdge), GetFramePartHeight(top, fallbackEdge)), GetFramePartHeight(topRight, fallbackEdge));
+        var upperSideHeight = Math.Max(GetFramePartHeight(leftTop, fallbackEdge), GetFramePartHeight(rightTop, fallbackEdge));
+        var lowerSideHeight = Math.Max(GetFramePartHeight(leftBottom, fallbackEdge), GetFramePartHeight(rightBottom, fallbackEdge));
+        var bottomHeight = selected
+            ? 0.0
+            : Math.Max(Math.Max(GetFramePartHeight(bottomLeft, fallbackEdge), GetFramePartHeight(bottom, fallbackEdge)), GetFramePartHeight(bottomRight, fallbackEdge));
+
+        var grid = new Grid { IsHitTestVisible = false, ClipToBounds = true, SnapsToDevicePixels = true, UseLayoutRounding = true };
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(topEdgeHeight) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(upperSideHeight) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(lowerSideHeight) });
+        grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(bottomHeight) });
+
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(leftRailWidth) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(leftCapRemainder) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(rightCapRemainder) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(rightRailWidth) });
+
+        AddFramePart(grid, topLeft, 0, 0, 2, Stretch.Fill);
+        AddFramePart(grid, top, 0, 2, Stretch.Fill);
+        AddFramePart(grid, topRight, 0, 3, 2, Stretch.Fill);
+
+        AddFramePart(grid, leftTop, 1, 0, Stretch.Fill);
+        AddFramePart(grid, rightTop, 1, 4, Stretch.Fill);
+        AddFramePart(grid, left, 2, 0, Stretch.Fill);
+        AddFramePart(grid, right, 2, 4, Stretch.Fill);
+        AddFramePart(grid, leftBottom, 3, 0, Stretch.Fill);
+        AddFramePart(grid, rightBottom, 3, 4, Stretch.Fill);
+
+        if (!selected)
+        {
+            AddFramePart(grid, bottomLeft, 4, 0, 2, Stretch.Fill);
+            AddFramePart(grid, bottom, 4, 2, Stretch.Fill);
+            AddFramePart(grid, bottomRight, 4, 3, 2, Stretch.Fill);
+        }
+
+        return grid;
+    }
+
+    private Border CreateTabHeaderBorder(EqVisualElement visual, string pageName, string pageDisplay, bool selected, double tabWidth)
+    {
+        var tabHeight = Math.Max(15, GetPreviewTabStripHeight(visual.Element) - 1);
+        var hasTemplate = ResolveTabBorderTemplateElement(visual.Element) is not null;
+        var corner = new CornerRadius(4, 4, 0, 0);
+
+        var content = new Grid { ClipToBounds = true, IsHitTestVisible = false, SnapsToDevicePixels = true, UseLayoutRounding = true };
+
+        if (hasTemplate)
+        {
+            var edge = GetTabBorderTemplateEdgeSize(visual.Element);
+            var interiorBrush = CreateTabTemplateInteriorBrush(visual, selected);
+            if (interiorBrush is not null)
+            {
+                content.Children.Add(new Border
+                {
+                    Margin = new Thickness(Math.Max(1, edge), Math.Max(1, edge), Math.Max(1, edge), selected ? 0 : Math.Max(1, edge)),
+                    Background = interiorBrush,
+                    Opacity = GetTabTemplateInteriorOpacity(visual, selected),
+                    BorderBrush = Brushes.Transparent,
+                    BorderThickness = new Thickness(0),
+                    IsHitTestVisible = false,
+                    SnapsToDevicePixels = true,
+                    UseLayoutRounding = true
+                });
+            }
+
+            // TabBorderTemplate is the visual chrome. Do not add a synthetic rounded
+            // titlebar-style outline on top of it; that caused the tabs to be rendered
+            // by two systems at once and hid/muddied the actual EQ frame pieces.
+            content.Children.Add(CreateTabBorderTemplateChrome(visual.Element, selected));
+        }
+        else
+        {
+            content.Children.Add(new Border
+            {
+                Background = CreateTabHeaderBrush(visual, selected),
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                CornerRadius = corner,
+                IsHitTestVisible = false
+            });
+        }
+
+        content.Children.Add(new TextBlock
+        {
+            Text = pageDisplay,
+            Foreground = ParseEqTextColor(visual.Element) ?? Brushes.Gainsboro,
+            FontSize = 10,
+            FontWeight = FontWeights.Normal,
+            Margin = new Thickness(6, 0, 6, selected ? 1 : 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
+        });
+
+        return new Border
+        {
+            Width = tabWidth,
+            Height = tabHeight,
+            Margin = new Thickness(1, 1, 0, 0),
+            Background = Brushes.Transparent,
+            BorderBrush = hasTemplate
+                ? Brushes.Transparent
+                : selected ? Brushes.Gold : new SolidColorBrush(Color.FromArgb(190, 120, 120, 130)),
+            BorderThickness = hasTemplate ? new Thickness(0) : selected ? new Thickness(1,1,1,0) : new Thickness(1),
+            CornerRadius = corner,
+            ToolTip = selected ? $"Active page: {pageDisplay}" : $"Click to preview page: {pageDisplay}",
+            Tag = pageName,
+            IsHitTestVisible = true,
+            Child = content
+        };
     }
 
 
@@ -2295,28 +2901,7 @@ public partial class MainWindow : Window
         foreach (var page in pages)
         {
             var selected = string.Equals(page.Name, activePage, StringComparison.OrdinalIgnoreCase);
-            var tab = new Border
-            {
-                Width = tabWidth,
-                Height = Math.Max(15, GetPreviewTabStripHeight(visual.Element) - 1),
-                Margin = new Thickness(1, 1, 0, 0),
-                Background = CreateTabHeaderBrush(visual, selected),
-                BorderBrush = selected ? Brushes.Gold : new SolidColorBrush(Color.FromArgb(190, 120, 120, 130)),
-                BorderThickness = new Thickness(1, 1, 1, 0),
-                ToolTip = selected ? $"Active page: {page.Display}" : $"Click to preview page: {page.Display}",
-                Tag = page.Name,
-                IsHitTestVisible = true,
-                Child = new TextBlock
-                {
-                    Text = page.Display,
-                    Foreground = selected ? Brushes.White : Brushes.Gainsboro,
-                    FontSize = 10,
-                    Margin = new Thickness(4, 2, 4, 0),
-                    TextTrimming = TextTrimming.CharacterEllipsis,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    IsHitTestVisible = false
-                }
-            };
+            var tab = CreateTabHeaderBorder(visual, page.Name, page.Display, selected, tabWidth);
 
             tab.MouseLeftButtonDown += (sender, e) =>
             {
@@ -2382,7 +2967,10 @@ public partial class MainWindow : Window
             Margin = new Thickness(3, 0, 3, 0),
             TextAlignment = GetTextAlignment(visual.Element),
             HorizontalAlignment = GetHorizontalAlignment(visual.Element),
-            VerticalAlignment = VerticalAlignment.Center,
+            // EQ label AlignCenter/AlignRight controls horizontal alignment only.
+            // Labels should use a top/baseline-style vertical placement rather than
+            // WPF's default-looking vertical centering inside tall label rectangles.
+            VerticalAlignment = VerticalAlignment.Top,
             TextTrimming = IsTruthy(GetDirectChildText(visual.Element, "NoWrap")) ? TextTrimming.CharacterEllipsis : TextTrimming.None,
             TextWrapping = IsTruthy(GetDirectChildText(visual.Element, "NoWrap")) ? TextWrapping.NoWrap : TextWrapping.Wrap,
             IsHitTestVisible = false
@@ -2644,19 +3232,59 @@ public partial class MainWindow : Window
 
     private TextBlock CreateButtonTextElement(EqVisualElement visual, ButtonRenderPlan plan)
     {
+        var hasDecal = plan.Decal?.Image is not null;
+        var margin = GetButtonTextMargin(visual, hasDecal);
         return new TextBlock
         {
             Text = plan.Text ?? CreatePreviewText(visual),
             Foreground = plan.TextBrush ?? Brushes.White,
             FontSize = Math.Min(12, Math.Max(9, visual.Height - 8)),
             FontWeight = FontWeights.SemiBold,
-            TextAlignment = GetTextAlignment(visual.Element),
-            HorizontalAlignment = GetHorizontalAlignment(visual.Element),
+            // Buttons do not use label-style default left alignment. EQ buttons appear
+            // centered by default, while coin/decal buttons reserve the decal area and
+            // place text in the remaining button face. Explicit AlignRight/AlignCenter
+            // tags are still honored horizontally when present.
+            TextAlignment = GetButtonTextAlignment(visual.Element, hasDecal),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(4, 0, 4, 0),
+            Margin = margin,
             IsHitTestVisible = false
         };
+    }
+
+    private Thickness GetButtonTextMargin(EqVisualElement visual, bool hasDecal)
+    {
+        if (!hasDecal)
+            return new Thickness(4, 0, 4, 0);
+
+        var decalSizeNode = visual.Element.Elements().FirstOrDefault(e => IsElementNamed(e, "DecalSize"));
+        var decalOffsetNode = visual.Element.Elements().FirstOrDefault(e => IsElementNamed(e, "DecalOffset"));
+        var decalSize = decalSizeNode is null ? null : EqXmlInspector.GetElementSize(decalSizeNode);
+        var decalOffset = decalOffsetNode is null ? null : EqXmlInspector.GetElementLocation(decalOffsetNode);
+
+        var left = 4.0;
+        if (visual.Width > visual.Height * 1.5)
+        {
+            var decalX = decalOffset?.x ?? 4;
+            var decalW = decalSize?.cx > 0 ? decalSize.Value.cx : Math.Max(10, Math.Min(visual.Width, visual.Height) * 0.62);
+            left = Math.Max(4, decalX + decalW + 4);
+        }
+
+        return new Thickness(left, 0, 4, 0);
+    }
+
+    private static TextAlignment GetButtonTextAlignment(XElement element, bool hasDecal)
+    {
+        if (IsTruthy(GetDirectChildText(element, "AlignRight")))
+            return TextAlignment.Right;
+        if (IsTruthy(GetDirectChildText(element, "AlignCenter")))
+            return TextAlignment.Center;
+
+        // Normal EQ buttons default to centered text. Wide decal/coin buttons generally
+        // read better with the value aligned against the right edge of the remaining
+        // text area after the decal is reserved.
+        return hasDecal ? TextAlignment.Right : TextAlignment.Center;
     }
 
 
@@ -3251,12 +3879,16 @@ public partial class MainWindow : Window
 
     private IEnumerable<string> GetDecalFieldOrderForCurrentButtonState()
     {
+        // Decals are separate from button-state background art. Do NOT use Normal,
+        // Flyby, Pressed, or Disabled as decal candidates; those fields are the
+        // button face/background and were being drawn a second time as the small
+        // square on the left of text buttons such as Skills/Face/Dye.
         return GetButtonStatePreview().ToLowerInvariant() switch
         {
-            "hover" or "flyby" => new[] { "FlybyDecal", "Flyby", "NormalDecal", "Normal", "Decal", "DecalAnimation" },
-            "pressed" => new[] { "PressedDecal", "Pressed", "PressedFlybyDecal", "PressedFlyby", "NormalDecal", "Normal", "Decal", "DecalAnimation" },
-            "disabled" => new[] { "DisabledDecal", "Disabled", "PressedDisabledDecal", "PressedDisabled", "NormalDecal", "Normal", "Decal", "DecalAnimation" },
-            _ => new[] { "NormalDecal", "Normal", "Decal", "DecalAnimation", "FlybyDecal", "Flyby", "PressedDecal", "Pressed", "DisabledDecal", "Disabled" }
+            "hover" or "flyby" => new[] { "FlybyDecal", "NormalDecal", "Decal", "DecalAnimation" },
+            "pressed" => new[] { "PressedDecal", "PressedFlybyDecal", "NormalDecal", "Decal", "DecalAnimation" },
+            "disabled" => new[] { "DisabledDecal", "PressedDisabledDecal", "NormalDecal", "Decal", "DecalAnimation" },
+            _ => new[] { "NormalDecal", "Decal", "DecalAnimation", "FlybyDecal", "PressedDecal", "DisabledDecal" }
         };
     }
 
@@ -3545,6 +4177,13 @@ public partial class MainWindow : Window
         if (!visual.ElementType.Equals("Button", StringComparison.OrdinalIgnoreCase))
             return false;
 
+        // A short button height does not make a button icon-like. Many real EQ text
+        // buttons, including Inventory tab buttons such as Skills/Face/Dye, are only
+        // about 20 px tall. Those must use the normal ButtonDrawTemplate renderer so
+        // the resolved state texture stretches across the whole button face.
+        if (HasVisibleText(visual))
+            return false;
+
         var name = (visual.ItemName ?? string.Empty) + " " + (GetDirectChildText(visual.Element, "ScreenID") ?? string.Empty);
         return Math.Min(visual.Width, visual.Height) <= 42
             || name.IndexOf("Buff", StringComparison.OrdinalIgnoreCase) >= 0
@@ -3600,6 +4239,9 @@ public partial class MainWindow : Window
         "NormalDecal", "PressedDecal", "FlybyDecal", "DisabledDecal",
         "PressedDisabled", "PressedDisabledDecal", "PressedFlybyDecal",
         "Decal", "DecalAnimation", "Middle", "Left", "Right", "Top", "Bottom",
+        "TopLeft", "TopRight", "BottomLeft", "BottomRight",
+        "LeftTop", "LeftBottom", "RightTop", "RightBottom",
+        "OverlapLeft", "OverlapTop", "OverlapRight", "OverlapBottom",
         "EndCapRight", "EndCapLeft", "Thumb", "Fill", "Header"
     };
 
@@ -6500,6 +7142,23 @@ public partial class MainWindow : Window
             anyChanged |= ApplyDirectChildValueIfChanged(element, "TopAnchorOffset", TopOffsetTextBox.Text, removeIfBlank: true);
             anyChanged |= ApplyDirectChildValueIfChanged(element, "RightAnchorOffset", RightOffsetTextBox.Text, removeIfBlank: true);
             anyChanged |= ApplyDirectChildValueIfChanged(element, "BottomAnchorOffset", BottomOffsetTextBox.Text, removeIfBlank: true);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "RelativePosition", RelativePositionCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "AutoStretch", AutoStretchCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "AnchorToTop", AnchorToTopCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "AnchorToLeft", AnchorToLeftCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "LeftAnchorToLeft", LeftAnchorToLeftCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "RightAnchorToLeft", RightAnchorToLeftCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "TopAnchorToTop", TopAnchorToTopCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "BottomAnchorToTop", BottomAnchorToTopCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_Transparent", StyleTransparentCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_Sizable", StyleSizableCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_Titlebar", StyleTitlebarCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_Closebox", StyleCloseboxCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_Minimizebox", StyleMinimizeboxCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_Border", StyleBorderCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_Checkbox", StyleCheckboxCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_VScroll", StyleVScrollCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(element, "Style_HScroll", StyleHScrollCheckBox.IsChecked);
         }
 
         if (_selectedElement is not null)
@@ -6525,6 +7184,16 @@ public partial class MainWindow : Window
             anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "TooltipReference", TooltipReferenceTextBox.Text, removeIfBlank: true);
             anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "Font", FontTextBox.Text, removeIfBlank: true);
             anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "TextColor", TextColorTextBox.Text, removeIfBlank: true);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(_selectedElement, "AlignLeft", AlignLeftCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(_selectedElement, "AlignCenter", AlignCenterCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(_selectedElement, "AlignRight", AlignRightCheckBox.IsChecked);
+            anyChanged |= ApplyNullableBoolDirectChildIfChanged(_selectedElement, "NoWrap", NoWrapCheckBox.IsChecked);
+            anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "TextOffsetX", TextOffsetXTextBox.Text, removeIfBlank: true);
+            anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "TextOffsetY", TextOffsetYTextBox.Text, removeIfBlank: true);
+            anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "Template", TemplateTextBox.Text, removeIfBlank: true);
+            anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "DrawTemplate", DrawTemplateTextBox.Text, removeIfBlank: true);
+            anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "TabBorderTemplate", TabBorderTemplateTextBox.Text, removeIfBlank: true);
+            anyChanged |= ApplyDirectChildValueIfChanged(_selectedElement, "PageBorderTemplate", PageBorderTemplateTextBox.Text, removeIfBlank: true);
         }
 
         if (anyChanged)
@@ -6556,6 +7225,17 @@ public partial class MainWindow : Window
             TopOffsetTextBox.Text = "";
             RightOffsetTextBox.Text = "";
             BottomOffsetTextBox.Text = "";
+            SetPositioningAndStyleEditorFields(null);
+            AlignLeftCheckBox.IsChecked = null;
+            AlignCenterCheckBox.IsChecked = null;
+            AlignRightCheckBox.IsChecked = null;
+            NoWrapCheckBox.IsChecked = null;
+            TextOffsetXTextBox.Text = "";
+            TextOffsetYTextBox.Text = "";
+            TemplateTextBox.Text = "";
+            DrawTemplateTextBox.Text = "";
+            TabBorderTemplateTextBox.Text = "";
+            PageBorderTemplateTextBox.Text = "";
             ItemNameTextBox.Text = "";
             ScreenIdTextBox.Text = "";
             ElementTextTextBox.Text = "";
@@ -6575,6 +7255,17 @@ public partial class MainWindow : Window
         WidthTextBox.Text = size?.cx.ToString() ?? "";
         HeightTextBox.Text = size?.cy.ToString() ?? "";
         UpdateOffsetEditorFields(_selectedElement);
+        SetPositioningAndStyleEditorFields(_selectedElement);
+        AlignLeftCheckBox.IsChecked = ReadOptionalBoolDirectChild(_selectedElement, "AlignLeft");
+        AlignCenterCheckBox.IsChecked = ReadOptionalBoolDirectChild(_selectedElement, "AlignCenter");
+        AlignRightCheckBox.IsChecked = ReadOptionalBoolDirectChild(_selectedElement, "AlignRight");
+        NoWrapCheckBox.IsChecked = ReadOptionalBoolDirectChild(_selectedElement, "NoWrap");
+        TextOffsetXTextBox.Text = GetDirectChildValue(_selectedElement, "TextOffsetX");
+        TextOffsetYTextBox.Text = GetDirectChildValue(_selectedElement, "TextOffsetY");
+        TemplateTextBox.Text = GetDirectChildValue(_selectedElement, "Template");
+        DrawTemplateTextBox.Text = GetDirectChildValue(_selectedElement, "DrawTemplate");
+        TabBorderTemplateTextBox.Text = GetDirectChildValue(_selectedElement, "TabBorderTemplate");
+        PageBorderTemplateTextBox.Text = GetDirectChildValue(_selectedElement, "PageBorderTemplate");
         ItemNameTextBox.Text = _selectedElement.Attribute("item")?.Value ?? "";
         ScreenIdTextBox.Text = GetDirectChildValue(_selectedElement, "ScreenID");
         ElementTextTextBox.Text = GetDirectChildValue(_selectedElement, "Text");
@@ -6598,6 +7289,49 @@ public partial class MainWindow : Window
         TopOffsetTextBox.ToolTip = BuildOffsetTooltip(element, "TopAnchorOffset", "Y");
         RightOffsetTextBox.ToolTip = BuildOffsetTooltip(element, "RightAnchorOffset", "Right edge");
         BottomOffsetTextBox.ToolTip = BuildOffsetTooltip(element, "BottomAnchorOffset", "Bottom edge");
+    }
+
+    private void SetPositioningAndStyleEditorFields(XElement? element)
+    {
+        RelativePositionCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "RelativePosition");
+        AutoStretchCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "AutoStretch");
+        AnchorToTopCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "AnchorToTop");
+        AnchorToLeftCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "AnchorToLeft");
+        LeftAnchorToLeftCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "LeftAnchorToLeft");
+        RightAnchorToLeftCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "RightAnchorToLeft");
+        TopAnchorToTopCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "TopAnchorToTop");
+        BottomAnchorToTopCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "BottomAnchorToTop");
+
+        StyleTransparentCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_Transparent");
+        StyleSizableCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_Sizable");
+        StyleTitlebarCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_Titlebar");
+        StyleCloseboxCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_Closebox");
+        StyleMinimizeboxCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_Minimizebox");
+        StyleBorderCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_Border");
+        StyleCheckboxCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_Checkbox");
+        StyleVScrollCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_VScroll");
+        StyleHScrollCheckBox.IsChecked = ReadOptionalBoolDirectChild(element, "Style_HScroll");
+    }
+
+    private static bool? ReadOptionalBoolDirectChild(XElement? element, string childName)
+    {
+        if (element is null)
+            return null;
+
+        var raw = GetDirectChildValue(element, childName);
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        if (bool.TryParse(raw, out var parsed))
+            return parsed;
+
+        if (raw.Equals("1", StringComparison.OrdinalIgnoreCase) || raw.Equals("yes", StringComparison.OrdinalIgnoreCase) || raw.Equals("on", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (raw.Equals("0", StringComparison.OrdinalIgnoreCase) || raw.Equals("no", StringComparison.OrdinalIgnoreCase) || raw.Equals("off", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return null;
     }
 
     private static string GetOffsetDisplayValue(XElement element, string offsetName)
@@ -6649,6 +7383,23 @@ public partial class MainWindow : Window
             return false;
 
         EqXmlInspector.SetDirectChildValue(element, childName, cleanedValue, removeIfBlank);
+        return true;
+    }
+
+    private static bool ApplyNullableBoolDirectChildIfChanged(XElement element, string childName, bool? newValue)
+    {
+        var existingElement = element.Elements().FirstOrDefault(e => string.Equals(e.Name.LocalName, childName, StringComparison.OrdinalIgnoreCase));
+        var currentValue = ReadOptionalBoolDirectChild(element, childName);
+        if (currentValue == newValue)
+            return false;
+
+        if (newValue is null)
+        {
+            existingElement?.Remove();
+            return true;
+        }
+
+        EqXmlInspector.SetDirectChildValue(element, childName, newValue.Value ? "true" : "false", removeIfBlank: false);
         return true;
     }
 
@@ -8431,14 +9182,97 @@ public partial class MainWindow : Window
             var value = GetResolvedTemplateChildText(element, field);
             if (string.IsNullOrWhiteSpace(value))
                 continue;
-            var normalized = NormalizeTextureReference(value);
-            var xmlSource = ResolveItemElement(normalized);
-            var fileSource = xmlSource is not null ? FindResolvedTextureFile(xmlSource) ?? FindTextureFile(normalized) : FindTextureFile(normalized);
-            lines.Add($"{field}: {normalized} | XML: {(xmlSource is null ? "no" : EqXmlInspector.GetDisplayName(xmlSource))} | file: {(fileSource is null ? "not found" : fileSource)}");
+
+            AddResourceTraceFieldRows(lines, field, value);
         }
 
         return string.Join(Environment.NewLine, lines);
     }
+
+
+    private void AddResourceTraceFieldRows(List<string> lines, string field, string rawValue)
+    {
+        var references = ExtractTemplateFieldReferences(rawValue).ToList();
+        if (references.Count == 0)
+        {
+            lines.Add($"{field}: {rawValue.Trim()} | value: literal / not a resource reference");
+            return;
+        }
+
+        if (references.Count == 1)
+        {
+            lines.Add(FormatResourceTraceReference(field, references[0]));
+            return;
+        }
+
+        lines.Add($"{field}: compound field ({references.Count} resource reference(s))");
+        foreach (var reference in references)
+            lines.Add($"  {field}: {FormatResourceTraceReferenceValue(reference)}");
+    }
+
+    private string FormatResourceTraceReference(string field, string reference) =>
+        $"{field}: {FormatResourceTraceReferenceValue(reference)}";
+
+    private string FormatResourceTraceReferenceValue(string reference)
+    {
+        var normalized = NormalizeTextureReference(reference);
+        var xmlSource = ResolveItemElement(normalized);
+        var fileSource = xmlSource is not null
+            ? FindResolvedTextureFile(xmlSource) ?? FindTextureFile(normalized)
+            : FindTextureFile(normalized);
+
+        var xmlText = xmlSource is null ? "no" : EqXmlInspector.GetDisplayName(xmlSource);
+        var fileText = fileSource is not null
+            ? fileSource
+            : xmlSource is not null && IsXmlTemplateContainer(xmlSource)
+                ? "XML template/container; no direct texture file"
+                : "not found";
+
+        return $"{normalized} | XML: {xmlText} | file: {fileText}";
+    }
+
+    private static bool IsXmlTemplateContainer(XElement element)
+    {
+        var name = element.Name.LocalName;
+        if (name.Contains("DrawTemplate", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("FrameTemplate", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("LayoutTemplate", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("BorderTemplate", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return !IsElementNamed(element, "TextureInfo")
+            && !IsElementNamed(element, "Ui2DAnimation")
+            && !IsElementNamed(element, "StaticAnimation")
+            && !IsElementNamed(element, "Animation");
+    }
+
+    private IEnumerable<string> ExtractTemplateFieldReferences(string rawValue)
+    {
+        if (string.IsNullOrWhiteSpace(rawValue))
+            yield break;
+
+        var normalized = rawValue.Replace("\r\n", "\n").Replace('\r', '\n');
+        var tokens = Regex.Split(normalized, @"[\n\t ,;]+")
+            .Select(t => t.Trim())
+            .Where(t => !string.IsNullOrWhiteSpace(t));
+
+        foreach (var token in tokens)
+        {
+            var cleaned = NormalizeTextureReference(token.Trim('\'', '"', '.', ',', ';', '[', ']', '(', ')'));
+            if (string.IsNullOrWhiteSpace(cleaned))
+                continue;
+
+            if (LooksLikeTemplateLiteralValue(cleaned))
+                continue;
+
+            // Avoid reporting plain numbers from compound fields such as scrollbar Thumb data.
+            if (double.TryParse(cleaned, out _))
+                continue;
+
+            yield return cleaned;
+        }
+    }
+
 
     private void AddButtonDrawTemplateTrace(List<string> lines, XElement buttonTemplate)
     {
@@ -8644,7 +9478,10 @@ public partial class MainWindow : Window
     private void TextureTemplateGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
         if (TextureTemplateGrid.SelectedItem is TextureTemplateRow row && row.Element is not null)
+        {
             SelectSingleElement(row.Element, updateTreeSelection: true, renderForElement: true);
+            RefreshTextureCropPreviewForElement(row.Element, string.IsNullOrWhiteSpace(row.Name) ? row.SourceElement : row.Name);
+        }
     }
 
 
@@ -8758,7 +9595,19 @@ public partial class MainWindow : Window
             return;
         }
 
-        var normalized = NormalizeTextureReference(raw);
+        var extractedReferences = ExtractTemplateFieldReferences(raw).ToList();
+        if (extractedReferences.Count > 1)
+        {
+            add(templateContext, fieldName, "(compound)", "Compound field", DescribeElementSource(node), string.Empty, $"Compound field split into {extractedReferences.Count} resource reference(s). Numeric/literal values are ignored.", node);
+            foreach (var reference in extractedReferences)
+            {
+                var synthetic = new XElement(fieldName, reference);
+                AddTemplateReferenceRows(rows, add, templateContext, synthetic, fieldName, seenTemplates, depth + 1);
+            }
+            return;
+        }
+
+        var normalized = NormalizeTextureReference(extractedReferences.Count == 1 ? extractedReferences[0] : raw);
         var xmlSource = ResolveItemElement(normalized);
         var textureFile = xmlSource is null
             ? FindTextureFile(normalized)
@@ -8766,7 +9615,9 @@ public partial class MainWindow : Window
 
         if (xmlSource is not null)
         {
-            add(templateContext, fieldName, normalized, "XML item", DescribeElementSource(xmlSource), textureFile ?? string.Empty, $"Resolved to XML item {EqXmlInspector.GetDisplayName(xmlSource)}.", xmlSource);
+            var textureDisplay = textureFile
+                ?? (IsXmlTemplateContainer(xmlSource) ? "XML template/container; no direct texture file" : string.Empty);
+            add(templateContext, fieldName, normalized, "XML item", DescribeElementSource(xmlSource), textureDisplay, $"Resolved to XML item {EqXmlInspector.GetDisplayName(xmlSource)}.", xmlSource);
             AddResolvedTemplateRows(rows, add, xmlSource, $"{fieldName}: {normalized}", seenTemplates, depth + 1);
             return;
         }
@@ -8842,6 +9693,115 @@ public partial class MainWindow : Window
     }
 
 
+    private void RefreshTextureCropPreviewForElement(XElement? element, string? label = null)
+    {
+        if (TexturePreviewSummaryText is null || TextureSheetImage is null || TextureCropImage is null || TextureCropHighlight is null || TextureSheetCanvas is null || TextureCropDetailsText is null)
+            return;
+
+        if (element is null)
+        {
+            TexturePreviewSummaryText.Text = "Texture Preview: no XML element resolved.";
+            TextureSheetImage.Source = null;
+            TextureCropImage.Source = null;
+            TextureCropHighlight.Visibility = Visibility.Collapsed;
+            TextureCropDetailsText.Text = "No texture crop selected.";
+            return;
+        }
+
+        var info = TryGetTexturePreviewInfo(element);
+        if (info is null)
+        {
+            TexturePreviewSummaryText.Text = $"Texture Preview: no texture/frame could be resolved for {label ?? EqXmlInspector.GetDisplayName(element)}.";
+            TextureSheetImage.Source = null;
+            TextureCropImage.Source = null;
+            TextureCropHighlight.Visibility = Visibility.Collapsed;
+            TextureCropDetailsText.Text = $"Source: {DescribeElementSource(element)}";
+            return;
+        }
+
+        var full = info.Value.FullImage;
+        var rect = info.Value.SourceRect;
+        var scale = Math.Min(1.0, Math.Min(520.0 / Math.Max(1, full.PixelWidth), 300.0 / Math.Max(1, full.PixelHeight)));
+        var displayWidth = Math.Max(1, full.PixelWidth * scale);
+        var displayHeight = Math.Max(1, full.PixelHeight * scale);
+
+        TextureSheetCanvas.Width = displayWidth;
+        TextureSheetCanvas.Height = displayHeight;
+        TextureSheetImage.Source = full;
+        TextureSheetImage.Width = displayWidth;
+        TextureSheetImage.Height = displayHeight;
+
+        Canvas.SetLeft(TextureCropHighlight, rect.X * scale);
+        Canvas.SetTop(TextureCropHighlight, rect.Y * scale);
+        TextureCropHighlight.Width = Math.Max(1, rect.Width * scale);
+        TextureCropHighlight.Height = Math.Max(1, rect.Height * scale);
+        TextureCropHighlight.Visibility = Visibility.Visible;
+
+        try
+        {
+            var cropped = new CroppedBitmap(full, rect);
+            cropped.Freeze();
+            TextureCropImage.Source = cropped;
+        }
+        catch
+        {
+            TextureCropImage.Source = full;
+        }
+
+        var display = string.IsNullOrWhiteSpace(label) ? EqXmlInspector.GetDisplayName(element) : label;
+        TexturePreviewSummaryText.Text = $"Texture Preview: {display} | {info.Value.TextureName}";
+        TextureCropDetailsText.Text = $"Texture file: {info.Value.TexturePath ?? "not found"}\nSource rect: X={rect.X}, Y={rect.Y}, CX={rect.Width}, CY={rect.Height}\nXML source: {DescribeElementSource(info.Value.SourceElement ?? element)}";
+    }
+
+    private readonly record struct TexturePreviewInfo(BitmapSource FullImage, Int32Rect SourceRect, string TextureName, string? TexturePath, XElement? SourceElement);
+
+    private TexturePreviewInfo? TryGetTexturePreviewInfo(XElement element)
+    {
+        var frame = FindFirstFrameElement(element);
+        var source = frame ?? element;
+        var textureName = frame is not null
+            ? GetDirectChildText(frame, "Texture") ?? GetDirectChildText(element, "Texture")
+            : GetDirectChildText(element, "Texture") ?? element.Descendants().FirstOrDefault(e => IsElementNamed(e, "Texture"))?.Value;
+
+        if (string.IsNullOrWhiteSpace(textureName))
+        {
+            foreach (var field in TextureReferenceFieldNames)
+            {
+                var reference = GetDirectChildText(element, field);
+                var referenced = ResolveItemElement(reference);
+                if (referenced is null || ReferenceEquals(referenced, element))
+                    continue;
+
+                var nested = TryGetTexturePreviewInfo(referenced);
+                if (nested is not null)
+                    return nested;
+            }
+            return null;
+        }
+
+        var normalized = NormalizeTextureReference(textureName);
+        var full = LoadTextureImage(normalized) as BitmapSource;
+        if (full is null)
+            return null;
+
+        var location = frame is null ? null : EqXmlInspector.GetElementLocation(frame);
+        var size = frame is null ? null : EqXmlInspector.GetElementSize(frame);
+        var x = Math.Clamp(location?.x ?? 0, 0, Math.Max(0, full.PixelWidth - 1));
+        var y = Math.Clamp(location?.y ?? 0, 0, Math.Max(0, full.PixelHeight - 1));
+        var width = Math.Clamp(size?.cx ?? full.PixelWidth, 1, Math.Max(1, full.PixelWidth - x));
+        var height = Math.Clamp(size?.cy ?? full.PixelHeight, 1, Math.Max(1, full.PixelHeight - y));
+        return new TexturePreviewInfo(full, new Int32Rect(x, y, width, height), normalized, FindTextureFile(normalized), source);
+    }
+
+    private static XElement? FindFirstFrameElement(XElement element)
+    {
+        if (IsElementNamed(element, "Frames") || IsElementNamed(element, "Frame"))
+            return element;
+
+        return element.Elements().FirstOrDefault(e => IsElementNamed(e, "Frames") || IsElementNamed(e, "Frame"))
+            ?? element.Descendants().FirstOrDefault(e => IsElementNamed(e, "Frames") || IsElementNamed(e, "Frame"));
+    }
+
     private void ShowResourceXmlElement(XElement? element, string? label = null)
     {
         if (ResourceXmlTextBox is null || ResourceXmlSummaryText is null)
@@ -8864,6 +9824,7 @@ public partial class MainWindow : Window
         ResourceXmlSummaryText.Text = $"Resource XML: {display} | Source: {DescribeElementSource(element)}";
         ResourceXmlTextBox.Text = element.ToString(SaveOptions.None);
         ResourceXmlTextBox.ScrollToHome();
+        RefreshTextureCropPreviewForElement(element, display);
         StatusText.Text = $"Loaded resource XML for {display}.";
     }
 
@@ -9094,7 +10055,9 @@ public partial class MainWindow : Window
         if (TemplatePartsGrid.SelectedItem is TemplatePartRow row)
         {
             var element = row.Element ?? ResolveItemElement(row.Reference);
-            ShowResourceXmlElement(element, string.IsNullOrWhiteSpace(row.Reference) ? row.Template : row.Reference);
+            var label = string.IsNullOrWhiteSpace(row.Reference) ? row.Template : row.Reference;
+            ShowResourceXmlElement(element, label);
+            RefreshTextureCropPreviewForElement(element, label);
             e.Handled = true;
         }
     }
