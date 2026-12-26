@@ -20,6 +20,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="Tests\**\*.cs" />
     <Resource Include="Assets\EQUIEditorIcon.png" />
   </ItemGroup>
 

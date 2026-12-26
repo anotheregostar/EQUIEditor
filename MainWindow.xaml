@@ -249,6 +249,7 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -316,6 +317,8 @@
                                     </ComboBox>
                                 </WrapPanel>
                             </StackPanel>
+                        <TextBlock x:Name="ReferenceTraversalNotice" Grid.Row="2" Grid.ColumnSpan="2"
+                                   Margin="0,6,0,0" TextWrapping="Wrap" FontWeight="SemiBold" Visibility="Collapsed" />
                     </Grid>
                 </Border>
 
@@ -446,6 +449,8 @@
                 <StackPanel Grid.Row="0" Margin="0,0,0,8">
                     <TextBlock Text="Inspector" Style="{StaticResource PanelHeaderText}" />
                     <TextBlock Text="Select an element, edit properties, manage references, run layout tools, inspect resources, diagnose issues, or edit XML." Foreground="#555" TextWrapping="Wrap" />
+                    <TextBlock x:Name="SelectionOwnershipText" Text="Editing the active XML file." TextWrapping="Wrap" Margin="0,6,0,0" />
+                    <Button x:Name="OpenResourceSourceButton" Content="Open source XML to edit" Click="OpenResourceSource_Click" IsEnabled="False" HorizontalAlignment="Left" Margin="0,4,0,0" />
                 </StackPanel>
 
                 <TabControl Grid.Row="1">
@@ -1192,10 +1197,12 @@
                             <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,0,0,4">
                                 <StackPanel Orientation="Horizontal">
                                     <Button Content="Apply XML Changes" Click="ApplyXmlEditor_Click" ToolTip="Parse the edited XML text and update the visual editor." />
-                                    <Button Content="Refresh From Model" Margin="6,0,0,0" Click="RefreshXmlEditor_Click" ToolTip="Discard unsaved text edits in this box and reload the current XML model." />
+                                    <Button Content="Refresh From Model" Margin="6,0,0,0" Click="RefreshXmlEditor_Click" ToolTip="Confirm before discarding pending XML text and reloading the applied document." />
                                     <TextBlock Text="  Selecting an element jumps here to that element's XML." Margin="6,2,0,0" Foreground="#666" />
                                 </StackPanel>
                             </ScrollViewer>
+                            <TextBlock x:Name="XmlEditorStateText" Grid.Row="1" Margin="0,0,0,6" TextWrapping="Wrap"
+                                       Text="XML text matches the applied document." />
                             <Grid Grid.Row="2">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="46" />
