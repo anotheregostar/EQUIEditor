@@ -1,3 +1,7 @@
+# EQUI Editor 3.0.40 - Reconciled Windows baseline
+
+This release retains the recovered 3.0.39 rendering and editing controls and integrates the local XML safety, resource ownership, cache invalidation and regression work. See [the reconciliation and validation record](docs/RECONCILIATION-2026-12-25.md) and [development instructions](docs/DEVELOPMENT.md). A WPF preview is not a guarantee of in-game appearance.
+
 # EQUI Editor 3.0.39 — Tab Frame Cap Column Sizing Fix
 
 ## Version 3.0.34

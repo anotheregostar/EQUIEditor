@@ -10,16 +10,17 @@
     <AssemblyName>EQUIEditor</AssemblyName>
     <Product>EQUI Editor</Product>
     <RootNamespace>EQUILayoutStudio</RootNamespace>
-    <Version>3.0.39</Version>
-    <FileVersion>3.0.39.0</FileVersion>
-    <AssemblyVersion>3.0.39.0</AssemblyVersion>
+    <Version>3.0.40</Version>
+    <FileVersion>3.0.40.0</FileVersion>
+    <AssemblyVersion>3.0.40.0</AssemblyVersion>
     <Authors>https://github.com/anotheregostar</Authors>
     <Company>https://github.com/anotheregostar</Company>
-    <Description>EQUI Editor 3.0.34 removes synthetic selected/inactive tab colouring and titlebar-style tab outlines so TabBorderTemplate rendering comes from source frame pieces.</Description>
+    <Description>EQUI Editor 3.0.40 reconciles the recovered 3.0.39 rendering and layout controls with guarded XML editing and resource traversal.</Description>
       <ApplicationIcon>Assets\EQUIEditorIcon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Remove="Tests\**\*.cs" />
     <Resource Include="Assets\EQUIEditorIcon.png" />
   </ItemGroup>
 

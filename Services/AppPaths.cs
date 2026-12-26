@@ -5,6 +5,7 @@ namespace EQUILayoutStudio.Services;
 
 public static class AppPaths
 {
+    public static string ProductVersion => typeof(AppPaths).Assembly.GetName().Version?.ToString(3) ?? "Unknown";
     public static string RootFolder => AppContext.BaseDirectory;
     public static string SettingsFolder => Path.Combine(RootFolder, "settings");
     public static string LogsFolder => Path.Combine(RootFolder, "logs");

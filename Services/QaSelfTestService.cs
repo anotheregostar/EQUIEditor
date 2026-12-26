@@ -60,7 +60,7 @@ public static class QaSelfTestService
     private static string BuildReport(QaSelfTestRun run)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("EQUI Layout Studio v0.16 QA Self-Test Report");
+        sb.AppendLine($"EQUI Editor {AppPaths.ProductVersion} QA Self-Test Report");
         sb.AppendLine($"Generated: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine(run.Summary);
         sb.AppendLine();

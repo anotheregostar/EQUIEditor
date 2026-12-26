@@ -1,3 +1,40 @@
+# 3.0.40 - December 25, 2026
+
+- Recover local 3.0.39 tab frame cap/rail sizing, tab/page positioning, titlebar layout, anchor/style controls and texture preview.
+- Reconcile pending XML protections, bounded traversal, resource ownership and live index/cache invalidation from the independent local checkout.
+- Preserve shallower/direct placement while stopping redundant same-depth and deeper expansions, with path-cycle diagnostics and work limits.
+- Derive startup, loaded window, About and QA report labels from the assembly version, rather than mismatched hard-coded version strings.
+- Add synthetic WPF regressions for direct placement/titlebar offsets, tab frame pixels and authored page offsets, and tri-state editing.
+
+
+# Unreleased — October 28, 2026 — Live Resource State and Ownership
+
+- Ordinary active XML changes now invalidate item lookups, resolved texture images and traversal state before their next use. Structural edits refresh hierarchy/preview targets, and resource reports refresh after mutations.
+- Resource reports use live active definitions and exclude the active file's old disk copy, so renamed/removed definitions no longer reappear through that snapshot. Reports preserve source element identities and paths.
+- Foreign resources and stale/detached targets are protected from visual/property mutations. The inspector labels them read-only and can open their source XML through the normal unsaved-change guard.
+- Added nine hidden-window regressions for rename/layout/texture changes, negative caches, history/save/reload, duplicate/comment/removal, warning repair, source opening, foreign/stale rows and observer replacement. The full runner has 44 scenarios.
+- External disk-file watching, Save As texture/resource folder context, cross-file layout/validation and in-game fidelity remain separate work. Visible dialogs and both-theme presentation still require manual verification.
+
+# Unreleased — October 28, 2026 — Bounded Reference Traversal
+
+- Layout expansion, inferred sizes, visible hierarchy and texture image/file chains stop cycles and excessive depth/work instead of recursing indefinitely.
+- Shared definitions on separate branches are not classified as cycles; valid inferred sizes are memoized per preview and already emitted visuals are not repeatedly expanded.
+- Traversal defaults allow 128 active elements and 10,000 visits. The preview header identifies incomplete inspection; Validation and render warnings include skipped reference chains. Diagnostic display is capped at 50 rows.
+- Results affected by traversal cuts are not cached as authoritative inferred sizes/images, preserving valid fallback/shared-resource resolution.
+- Added 17 child-process traversal regressions with 30-second timeouts. The full runner passes 35 scenarios, including the previous pending-text cases and original six self-tests. Bundled visual counts remain unchanged.
+- This does not change XML files, game-specific layout rules or full rendering fidelity. Unusually deep/large valid inputs can be partially inspected with a warning.
+
+# Unreleased — October 28, 2026 — Pending XML Protection
+
+- XML typing now tracks unapplied changes and marks the window as unsaved.
+- Save, Save As and export apply pending text before writing; malformed/empty text stays in the editor and blocks the operation.
+- Open, reload, recent/backup opening, close and backup restore protect unsaved model/text through Save/Discard/Cancel.
+- Refresh From Model confirms pending-text discard. Visual mutations and document undo/redo pause until text is applied or discarded; selection, automatic refresh and theme changes retain pending text.
+- XML Apply parses before changing the model/history and restores the previous document on ordinary preview rebuild failure. Original declaration encoding is kept when the editor buffer omits a declaration.
+- Load/Apply/history replacement clear active-page identities; undo/redo rebuild resource indexes and retain declaration metadata in snapshots.
+- Text-focused keyboard handling respects RichTextBox as well as TextBox. Manual native key/dialog checks are still required.
+- Added a package-free Windows/STA regression runner: `dotnet run --project Tests/EQUIEditor.RegressionTests.csproj`. All 18 scenarios pass, including the six original checks. Debug and Release builds pass with zero warnings/errors.
+- Main compilation excludes test sources; generated bin/obj folders are ignored. The October 24 audit remains historical evidence, with dated implementation notes in current docs.
 
 # EQUI Editor 3.0.4 — Resource Trace Click Precision
 

@@ -43,6 +43,7 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, XElement> _resourceItemElementIndex = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _cachedTextureSearchFolders = new();
     private XDocument? _resourceDocument;
+    private string? _resourceContextFilePath;
     private readonly List<string> _resourceXmlFiles = new();
     private readonly List<string> _resourceMissingIncludes = new();
     private readonly List<string> _textureSearchFolders = new();
@@ -52,16 +53,23 @@ public partial class MainWindow : Window
 
     private string? _currentFilePath;
     private XDocument? _document;
+    private XDocument? _observedDocument;
+    private bool _derivedStateInvalid;
+    private bool _hierarchyInvalid;
     private XElement? _selectedElement;
     private XElement? _currentPreviewRoot;
     private bool _hasUnsavedChanges;
     private IReadOnlyList<ValidationIssue> _lastValidationIssues = Array.Empty<ValidationIssue>();
+    private readonly List<ValidationIssue> _layoutTraversalIssues = new();
+    private readonly List<ValidationIssue> _hierarchyTraversalIssues = new();
+    private readonly List<ValidationIssue> _textureTraversalIssues = new();
     private bool _isRebuildingTree;
     private bool _isUpdatingScreenSelector;
     private XElement? _activeScreen;
     private DateTime? _lastLoadedFileWriteTimeUtc;
     private GridLength _lastUtilityDrawerHeight = new(260, GridUnitType.Pixel);
     private bool _isUpdatingXmlEditor;
+    private readonly XmlEditBuffer _xmlEditBuffer = new();
     private (int x, int y, int cx, int cy)? _copiedBulkLayout;
     private bool _isDarkMode;
 
@@ -100,22 +108,23 @@ public partial class MainWindow : Window
         InitializeComponent();
         ApplyMainMenuTheme(darkMode: false);
         _settings = SettingsService.Load();
+        UpdateWindowTitle();
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Open, (_, _) => OpenXml()));
         CommandBindings.Add(new CommandBinding(ApplicationCommands.Save, (_, _) => SaveCurrentFile()));
         InputBindings.Add(new KeyBinding(ApplicationCommands.Open, Key.O, ModifierKeys.Control));
         InputBindings.Add(new KeyBinding(ApplicationCommands.Save, Key.S, ModifierKeys.Control));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => Undo()), Key.Z, ModifierKeys.Control));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => Redo()), Key.Y, ModifierKeys.Control));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => Redo()), Key.Z, ModifierKeys.Control | ModifierKeys.Shift));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => SelectAllVisible()), Key.A, ModifierKeys.Control));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => DuplicateSelected()), Key.D, ModifierKeys.Control));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => HideSelected()), Key.H, ModifierKeys.Control));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => DeleteSelected()), Key.Delete, ModifierKeys.None));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => Undo(), _ => !IsTextEditingFocus()), Key.Z, ModifierKeys.Control));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => Redo(), _ => !IsTextEditingFocus()), Key.Y, ModifierKeys.Control));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => Redo(), _ => !IsTextEditingFocus()), Key.Z, ModifierKeys.Control | ModifierKeys.Shift));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => SelectAllVisible(), _ => !IsTextEditingFocus()), Key.A, ModifierKeys.Control));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => DuplicateSelected(), _ => !IsTextEditingFocus()), Key.D, ModifierKeys.Control));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => HideSelected(), _ => !IsTextEditingFocus()), Key.H, ModifierKeys.Control));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => DeleteSelected(), _ => !IsTextEditingFocus()), Key.Delete, ModifierKeys.None));
         InputBindings.Add(new KeyBinding(new RelayCommand(_ => RefreshCurrentFile()), Key.F5, ModifierKeys.None));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomIn()), Key.OemPlus, ModifierKeys.None));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomOut()), Key.OemMinus, ModifierKeys.None));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomIn()), Key.Add, ModifierKeys.None));
-        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomOut()), Key.Subtract, ModifierKeys.None));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomIn(), _ => !IsTextEditingFocus()), Key.OemPlus, ModifierKeys.None));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomOut(), _ => !IsTextEditingFocus()), Key.OemMinus, ModifierKeys.None));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomIn(), _ => !IsTextEditingFocus()), Key.Add, ModifierKeys.None));
+        InputBindings.Add(new KeyBinding(new RelayCommand(_ => ZoomOut(), _ => !IsTextEditingFocus()), Key.Subtract, ModifierKeys.None));
         AddHandler(Keyboard.PreviewKeyDownEvent, new KeyEventHandler(MainWindow_KeyDown), true);
         PreserveFormattingMenuItem.IsChecked = _settings.PreserveFormattingOnSave;
         RefreshRecentFilesPanel();
@@ -165,9 +174,9 @@ public partial class MainWindow : Window
     private void About_Click(object sender, RoutedEventArgs e)
     {
         MessageBox.Show(
-            "EQUI Editor 1.13.4\n\n" +
+            $"EQUI Editor {AppPaths.ProductVersion}\n\n" +
             "Single XML visual editor for EverQuest EQUI XML files.\n\n" +
-            "This build adds UI project include loading, default-folder resource resolution, and DDS texture support.",
+            "Visual preview, resource inspection and guarded XML editing. See the release notes for this version.",
             "About EQUI Editor",
             MessageBoxButton.OK,
             MessageBoxImage.Information);
@@ -217,8 +226,8 @@ public partial class MainWindow : Window
         {
             _document = EqXmlInspector.LoadDocument(filePath);
             LoadUiProjectResources(filePath);
-            RebuildElementLookupIndexes();
             _currentFilePath = filePath;
+            RebuildElementLookupIndexes();
             _settings.LastOpenedFile = filePath;
             AddRecentFile(filePath);
             SettingsService.Save(_settings);
@@ -229,6 +238,7 @@ public partial class MainWindow : Window
             _redoStack.Clear();
             _lockedElements.Clear();
             _hiddenElements.Clear();
+            _activePageByContainer.Clear();
             UpdateWindowTitle();
 
             FileTitle.Text = IOPath.GetFileName(filePath);
@@ -239,7 +249,7 @@ public partial class MainWindow : Window
             _activeScreen = EqXmlInspector.FindDefaultPreviewRoot(_document);
             RefreshScreenSelector(_activeScreen);
             BuildTree(_document);
-            RefreshXmlEditor(scrollToSelection: false);
+            RefreshXmlEditor(scrollToSelection: false, discardPendingChanges: true);
             _selectedElements.Clear();
             _selectedElement = null;
             PropertyGrid.ItemsSource = null;
@@ -286,6 +296,7 @@ public partial class MainWindow : Window
 
     private void LoadUiProjectResources(string filePath)
     {
+        _resourceContextFilePath = IOPath.GetFullPath(filePath);
         _resourceDocument = null;
         _resourceXmlFiles.Clear();
         _resourceMissingIncludes.Clear();
@@ -332,18 +343,20 @@ public partial class MainWindow : Window
         return suffix;
     }
 
-    private void SaveCurrentFile()
+    private bool SaveCurrentFile()
     {
         if (_document is null || string.IsNullOrWhiteSpace(_currentFilePath))
         {
             StatusText.Text = "No XML file is currently loaded.";
-            return;
+            return false;
         }
 
+        if (!TryApplyPendingXmlEdits())
+            return false;
         if (!ConfirmSaveWithValidationIssues())
-            return;
+            return false;
         if (!ConfirmExternalFileChangeBeforeOverwrite())
-            return;
+            return false;
 
         try
         {
@@ -355,12 +368,14 @@ public partial class MainWindow : Window
             RefreshSelectedPropertyPanel();
             StatusText.Text = $"Saved {IOPath.GetFileName(_currentFilePath)}. Backup created: {backupPath}";
             Logger.Info($"Saved XML file: {_currentFilePath}; backup: {backupPath}");
+            return true;
         }
         catch (Exception ex)
         {
             Logger.Error($"Failed to save XML file: {_currentFilePath}", ex);
             MessageBox.Show(this, ex.Message, "Could not save XML", MessageBoxButton.OK, MessageBoxImage.Error);
             StatusText.Text = "Failed to save XML file. See logs/editor.log for details.";
+            return false;
         }
     }
 
@@ -371,6 +386,9 @@ public partial class MainWindow : Window
             StatusText.Text = "No XML file is currently loaded.";
             return;
         }
+
+        if (!TryApplyPendingXmlEdits())
+            return;
 
         var dialog = new SaveFileDialog
         {
@@ -469,6 +487,9 @@ public partial class MainWindow : Window
             StatusText.Text = "No XML file is currently loaded.";
             return;
         }
+
+        if (!TryApplyPendingXmlEdits())
+            return;
 
         try
         {
@@ -600,6 +621,9 @@ public partial class MainWindow : Window
             StatusText.Text = "The selected backup file no longer exists.";
             return;
         }
+        if (!ConfirmDiscardUnsavedChanges())
+            return;
+
         var result = MessageBox.Show(this,
             $"Restore this backup over the current file?\n\nBackup:\n{row.FullPath}\n\nCurrent file:\n{_currentFilePath}\n\nA backup of the current file will be created first.",
             "Restore Backup", MessageBoxButton.YesNo, MessageBoxImage.Warning);
@@ -668,18 +692,28 @@ public partial class MainWindow : Window
 
     private void MarkDirty(string reason)
     {
+        EnsureDerivedStateCurrent();
+        if (_hierarchyInvalid && _document is not null)
+        {
+            BuildTree(_document);
+            RefreshScreenSelector(_activeScreen);
+            RenderPreview(_currentPreviewRoot, _selectedElement);
+            UpdateTreeSelectionHighlights();
+        }
+        RefreshTextureTemplatePanel(showStatus: false);
+        RefreshTemplatePartsForSelection();
         _hasUnsavedChanges = true;
         UpdateWindowTitle();
-        if (XmlCodeEditor?.IsVisible == true && XmlCodeEditor.IsKeyboardFocusWithin == false)
+        if (!_xmlEditBuffer.HasPendingChanges && XmlCodeEditor?.IsVisible == true && XmlCodeEditor.IsKeyboardFocusWithin == false)
             RefreshXmlEditor(scrollToSelection: _selectedElement is not null);
         StatusText.Text = reason;
     }
 
     private void UpdateWindowTitle()
     {
-        var suffix = _hasUnsavedChanges ? " *" : "";
+        var suffix = _hasUnsavedChanges || _xmlEditBuffer.HasPendingChanges ? " *" : "";
         var filePart = string.IsNullOrWhiteSpace(_currentFilePath) ? "No file" : IOPath.GetFileName(_currentFilePath);
-        Title = $"EQUI Editor 3.0.39 - {filePart}{suffix}";
+        Title = $"EQUI Editor {AppPaths.ProductVersion} - {filePart}{suffix}";
     }
 
     private void UpdateWorkingFileHeader(string filePath)
@@ -699,24 +733,29 @@ public partial class MainWindow : Window
 
     private bool ConfirmDiscardUnsavedChanges()
     {
-        if (!_hasUnsavedChanges)
+        if (!_hasUnsavedChanges && !_xmlEditBuffer.HasPendingChanges)
             return true;
 
         var result = MessageBox.Show(
             this,
-            "You have unsaved XML changes. Continue and discard them?",
+            "Save changes before continuing?\n\nYes saves the document, including pending XML text.\nNo discards unsaved document changes and pending XML text.\nCancel keeps this file open without changing anything.",
             "Unsaved Changes",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Warning,
+            MessageBoxResult.Cancel);
 
-        return result == MessageBoxResult.Yes;
+        return ResolveUnsavedChangesChoice(result);
     }
+
+    private bool ResolveUnsavedChangesChoice(MessageBoxResult result) =>
+        result == MessageBoxResult.No || (result == MessageBoxResult.Yes && SaveCurrentFile());
 
     private void RefreshSelectedPropertyPanel()
     {
         if (_selectedElement is null)
             return;
 
+        UpdateSelectionOwnership();
         PropertyGrid.ItemsSource = new ObservableCollection<PropertyRow>(EqXmlInspector.GetProperties(_selectedElement));
         UpdateLayoutEditorFields();
         RefreshPiecesManagerForSelection();
@@ -725,31 +764,54 @@ public partial class MainWindow : Window
 
     private void RefreshXmlEditor_Click(object sender, RoutedEventArgs e)
     {
+        if (_xmlEditBuffer.HasPendingChanges && MessageBox.Show(this,
+            "Discard pending XML text and replace it with the last applied document? Applied visual edits will be kept.",
+            "Discard Pending XML Text", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
         if (XmlCodeEditor?.IsVisible == true)
-            RefreshXmlEditor(scrollToSelection: _selectedElement is not null);
+            RefreshXmlEditor(scrollToSelection: _selectedElement is not null, discardPendingChanges: true);
         StatusText.Text = "XML editor refreshed from the current in-memory XML model.";
     }
 
     private void ApplyXmlEditor_Click(object sender, RoutedEventArgs e)
     {
+        TryApplyPendingXmlEdits();
+    }
+
+    private bool TryApplyPendingXmlEdits()
+    {
+        if (!_xmlEditBuffer.HasPendingChanges)
+            return true;
+
         if (_document?.Root is null)
         {
             StatusText.Text = "No XML file is loaded.";
-            return;
+            return false;
         }
 
         var xmlText = GetXmlEditorText();
-        if (string.IsNullOrWhiteSpace(xmlText))
-        {
-            StatusText.Text = "The XML editor is empty; no changes applied.";
-            return;
-        }
-
+        XDocument parsed;
         try
         {
-            SaveUndoSnapshot("manual XML editor change");
-            var parsed = XDocument.Parse(xmlText, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+            parsed = XmlEditBuffer.ParseCandidate(xmlText, _document);
+        }
+        catch (XmlException ex)
+        {
+            StatusText.Text = $"XML not applied: {ex.Message} Your text is kept; correct it before saving.";
+            if (XmlEditorStateText is not null)
+                XmlEditorStateText.Text = StatusText.Text;
+            return false;
+        }
+
+        var previousDocument = _document;
+        var wasDirty = _hasUnsavedChanges;
+        try
+        {
             _document = parsed;
+            _activePageByContainer.Clear();
+            _lockedElements.Clear();
+            _hiddenElements.Clear();
             RebuildElementLookupIndexes();
             _activeScreen = EqXmlInspector.FindDefaultPreviewRoot(_document);
             RefreshScreenSelector(_activeScreen);
@@ -772,21 +834,52 @@ public partial class MainWindow : Window
             RefreshCommentedElementsPanel(showStatus: false);
             RefreshTextureTemplatePanel(showStatus: false);
             RefreshTemplatePartsForSelection();
-            MarkDirty("Applied manual XML editor changes. Save to write changes to disk.");
+            // Only publish history and clear pending state after the candidate has
+            // successfully rebuilt the editor. A failed parse never touches history.
+            PushUndoSnapshot(previousDocument, "manual XML editor change");
+            _xmlEditBuffer.Reset(xmlText);
+            _hasUnsavedChanges = true;
+            UpdateXmlEditorState();
+            UpdateWindowTitle();
+            StatusText.Text = "Applied XML changes. Save to write changes to disk.";
+            return true;
         }
         catch (Exception ex)
         {
-            if (_undoStack.Count > 0)
-                _undoStack.Pop();
+            _document = previousDocument;
+            _hasUnsavedChanges = wasDirty;
+            RebuildElementLookupIndexes();
+            _activeScreen = EqXmlInspector.FindDefaultPreviewRoot(previousDocument);
+            _selectedElements.Clear();
+            _selectedElement = null;
+            _currentPreviewRoot = _activeScreen;
+            try
+            {
+                RefreshScreenSelector(_activeScreen);
+                BuildTree(previousDocument);
+                RenderPreview(_activeScreen, null);
+                PropertyGrid.ItemsSource = null;
+                UpdateLayoutEditorFields();
+            }
+            catch (Exception recoveryError)
+            {
+                Logger.Error("Failed to rebuild preview after rejecting XML changes.", recoveryError);
+                PreviewCanvas.Children.Clear();
+            }
             Logger.Error("Failed to apply XML editor changes.", ex);
-            MessageBox.Show(this, ex.Message, "Could not parse XML editor contents", MessageBoxButton.OK, MessageBoxImage.Error);
-            StatusText.Text = "XML editor changes were not applied because the XML could not be parsed.";
+            UpdateWindowTitle();
+            StatusText.Text = "XML changes could not be applied. Your text and previous document are kept. See logs/editor.log.";
+            if (XmlEditorStateText is not null)
+                XmlEditorStateText.Text = StatusText.Text;
+            return false;
         }
     }
 
-    private void RefreshXmlEditor(bool scrollToSelection)
+    private void RefreshXmlEditor(bool scrollToSelection, bool discardPendingChanges = false)
     {
         if (_document is null || XmlCodeEditor is null)
+            return;
+        if (_xmlEditBuffer.HasPendingChanges && !discardPendingChanges)
             return;
 
         try
@@ -813,6 +906,9 @@ public partial class MainWindow : Window
             document.Blocks.Add(paragraph);
             XmlCodeEditor.Document = document;
             UpdateXmlLineNumbers(xmlText);
+            _xmlEditBuffer.Reset(GetXmlEditorText());
+            UpdateXmlEditorState();
+            UpdateWindowTitle();
 
             _isUpdatingXmlEditor = false;
 
@@ -869,10 +965,73 @@ public partial class MainWindow : Window
 
     private void XmlCodeEditor_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_isUpdatingXmlEditor)
+        if (_isUpdatingXmlEditor || _document is null)
             return;
 
-        UpdateXmlLineNumbers(GetXmlEditorText());
+        var text = GetXmlEditorText();
+        _xmlEditBuffer.Update(text);
+        UpdateXmlLineNumbers(text);
+        UpdateXmlEditorState();
+        UpdateWindowTitle();
+    }
+
+    private void UpdateXmlEditorState()
+    {
+        if (XmlEditorStateText is not null)
+            XmlEditorStateText.Text = _xmlEditBuffer.HasPendingChanges
+                ? "Pending XML text. Apply or Save to update the document; visual edits are paused."
+                : "XML text matches the applied document.";
+    }
+
+    private bool CanModifyAppliedDocument()
+    {
+        if (!_xmlEditBuffer.HasPendingChanges)
+            return true;
+        StatusText.Text = "Apply pending XML text, or use Refresh From Model to discard it, before making visual edits or using document Undo/Redo.";
+        return false;
+    }
+
+    private bool CanModifyTargets(params XObject?[] targets)
+    {
+        if (!CanModifyAppliedDocument())
+            return false;
+        if (_selectedElements.Cast<XObject>().Concat(targets.OfType<XObject>())
+            .Concat(_selectedElement is null ? Array.Empty<XObject>() : new XObject[] { _selectedElement })
+            .All(target => ReferenceEquals(target.Document, _document)))
+            return true;
+
+        StatusText.Text = "This selection is read-only. Open its source XML to edit it; only the active file can be saved.";
+        return false;
+    }
+
+    private void UpdateSelectionOwnership()
+    {
+        if (PropertyGrid is null || OpenResourceSourceButton is null)
+            return;
+        var readOnly = _selectedElement is not null && !ReferenceEquals(_selectedElement.Document, _document);
+        PropertyGrid.IsReadOnly = readOnly;
+        foreach (var textBox in new[] { XTextBox, YTextBox, WidthTextBox, HeightTextBox,
+            LeftOffsetTextBox, TopOffsetTextBox, RightOffsetTextBox, BottomOffsetTextBox,
+            ItemNameTextBox, ScreenIdTextBox, ElementTextTextBox, EqTypeTextBox,
+            TooltipReferenceTextBox, FontTextBox, TextColorTextBox })
+            textBox.IsReadOnly = readOnly;
+        var source = _selectedElement is null ? null : GetResourceSourcePath(_selectedElement);
+        SelectionOwnershipText.Text = readOnly
+            ? $"Read-only resource: {source ?? "element from a previous document"}. Open its source XML to edit."
+            : "Editing the active XML file.";
+        OpenResourceSourceButton.IsEnabled = readOnly && !string.IsNullOrWhiteSpace(source) && File.Exists(source);
+    }
+
+    private void OpenResourceSource_Click(object sender, RoutedEventArgs e)
+    {
+        var source = _selectedElement is null ? null : GetResourceSourcePath(_selectedElement);
+        if (string.IsNullOrWhiteSpace(source) || !File.Exists(source))
+        {
+            StatusText.Text = "The selected resource's source XML is unavailable.";
+            return;
+        }
+        if (ConfirmDiscardUnsavedChanges())
+            LoadFile(source);
     }
 
     private void XmlCodeEditor_ScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -1260,6 +1419,10 @@ public partial class MainWindow : Window
 
     private void BuildTree(XDocument document)
     {
+        EnsureDerivedStateCurrent();
+        var refreshTargets = _hierarchyInvalid;
+        _hierarchyInvalid = false;
+        _hierarchyTraversalIssues.Clear();
         _isRebuildingTree = true;
         try
         {
@@ -1270,10 +1433,11 @@ public partial class MainWindow : Window
                 return;
 
             var itemLookup = CreateItemLookupForTree(document);
+            var traversal = new ReferenceTraversal("Hierarchy", _hierarchyTraversalIssues);
             var roots = GetVisibleTreeRoots(document, itemLookup).ToList();
             foreach (var root in roots)
             {
-                var item = CreateVisibleHierarchyTreeItem(root, itemLookup, new HashSet<XElement>());
+                var item = CreateVisibleHierarchyTreeItem(root, itemLookup, traversal);
                 if (item is null)
                     continue;
 
@@ -1289,6 +1453,8 @@ public partial class MainWindow : Window
         }
 
         ApplyHierarchyTreeTheme();
+        if (refreshTargets)
+            RefreshScreenSelector(_activeScreen);
     }
 
     private IReadOnlyList<XElement> GetVisibleTreeRoots(XDocument document, IReadOnlyDictionary<string, XElement> itemLookup)
@@ -1329,17 +1495,19 @@ public partial class MainWindow : Window
             .ToList();
     }
 
-    private TreeViewItem? CreateVisibleHierarchyTreeItem(XElement element, IReadOnlyDictionary<string, XElement> itemLookup, HashSet<XElement> path)
+    private TreeViewItem? CreateVisibleHierarchyTreeItem(XElement element, IReadOnlyDictionary<string, XElement> itemLookup, ReferenceTraversal traversal)
     {
         if (!IsVisibleHierarchyElement(element))
             return null;
 
-        if (!path.Add(element))
+        using var visit = traversal.Enter(element);
+        if (visit is null)
             return null;
 
         var childItems = GetAssociatedVisibleChildren(element, itemLookup)
             .Distinct()
-            .Select(child => CreateVisibleHierarchyTreeItem(child, itemLookup, new HashSet<XElement>(path)))
+            .TakeWhile(_ => !traversal.IsExhausted)
+            .Select(child => CreateVisibleHierarchyTreeItem(child, itemLookup, traversal))
             .Where(item => item is not null)
             .Cast<TreeViewItem>()
             .ToList();
@@ -1451,7 +1619,7 @@ public partial class MainWindow : Window
 
     private bool DescendantHierarchyContains(XElement parent, XElement target, IReadOnlyDictionary<string, XElement> itemLookup, HashSet<XElement> seen)
     {
-        if (!seen.Add(parent))
+        if (seen.Count >= ReferenceTraversal.DefaultMaximumDepth || !seen.Add(parent))
             return false;
         foreach (var child in GetAssociatedVisibleChildren(parent, itemLookup))
         {
@@ -1594,6 +1762,7 @@ public partial class MainWindow : Window
 
     private void ShowElementDetails(XElement element)
     {
+        UpdateSelectionOwnership();
         var properties = new ObservableCollection<PropertyRow>(EqXmlInspector.GetProperties(element));
         PropertyGrid.ItemsSource = properties;
 
@@ -1654,6 +1823,9 @@ public partial class MainWindow : Window
 
     private void RenderPreview(XElement? previewRoot, XElement? selectedElement)
     {
+        EnsureDerivedStateCurrent();
+        _layoutTraversalIssues.Clear();
+        UpdateReferenceTraversalNotice();
         _currentPreviewRoot = previewRoot;
         PreviewCanvas.Children.Clear();
         _previewBoxesByElement.Clear();
@@ -1678,7 +1850,8 @@ public partial class MainWindow : Window
                 resolveLayouts: ResolveLayoutsCheckBox?.IsChecked != false,
                 hideHiddenContainers: HideHiddenContainersCheckBox?.IsChecked == true,
                 activePageByContainer: _activePageByContainer,
-                previewRootTitlebarHeight: previewRootTitlebarHeight)
+                previewRootTitlebarHeight: previewRootTitlebarHeight,
+                traversalIssues: _layoutTraversalIssues)
             .Where(v => !_hiddenElements.Contains(v.Element))
             .ToList();
         if (visualElements.Count == 0)
@@ -1686,6 +1859,8 @@ public partial class MainWindow : Window
             PreviewSummary.Text = $"Previewing {EqXmlInspector.GetDisplayName(previewRoot)} | Rendered visual boxes: 0";
             PreviewCanvas.Width = 800;
             PreviewCanvas.Height = 600;
+            RefreshValidationPanel(showStatus: false);
+            UpdateReferenceTraversalNotice();
             return;
         }
 
@@ -1732,6 +1907,23 @@ public partial class MainWindow : Window
         RefreshPreviewRenderReport(showStatus: false);
         RefreshPhase2QaSummary(showStatus: false);
         HighlightSelectedPreviewElements();
+        RefreshValidationPanel(showStatus: false);
+        UpdateReferenceTraversalNotice();
+    }
+
+    private IReadOnlyList<ValidationIssue> GetReferenceTraversalIssues() =>
+        _layoutTraversalIssues.Concat(_hierarchyTraversalIssues).Concat(_textureTraversalIssues)
+            .GroupBy(i => (i.Element, i.Message)).Select(g => g.First())
+            .Take(ReferenceTraversal.MaximumIssues).ToList();
+
+    private void UpdateReferenceTraversalNotice()
+    {
+        if (ReferenceTraversalNotice is null)
+            return;
+        var issues = GetReferenceTraversalIssues();
+        ReferenceTraversalNotice.Visibility = issues.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        ReferenceTraversalNotice.Text = $"Preview or resource inspection is incomplete: {issues.Count} reference warning(s). See Validation for skipped branches.";
+        ReferenceTraversalNotice.ToolTip = string.Join(Environment.NewLine, issues.Take(3).Select(i => i.Message));
     }
 
 
@@ -3464,7 +3656,7 @@ public partial class MainWindow : Window
         ImageSource? image = null;
 
         if (sourceElement is not null)
-            image = TryResolveTextureImage(sourceElement, new HashSet<XElement>());
+            image = TryResolveTextureImage(sourceElement, CreateTextureTraversal());
 
         image ??= LoadTextureImage(normalized);
         image = TryCreateCroppedFrameImage(sourceElement, image);
@@ -3643,6 +3835,10 @@ public partial class MainWindow : Window
 
         if (string.Equals(visual.ElementType, "TabBox", StringComparison.OrdinalIgnoreCase))
             warnings.AddRange(BuildTabPageRenderState(visual.Element, GetPageNamesForContainer(visual.Element).ToList()).Warnings);
+
+        warnings.AddRange(GetReferenceTraversalIssues()
+            .Where(i => ReferenceEquals(i.Element, visual.Element))
+            .Select(i => new RenderWarning { Severity = i.Severity, Code = "ReferenceTraversal", Message = i.Message }));
 
         return warnings
             .GroupBy(w => w.Code + "|" + w.Message)
@@ -3854,7 +4050,7 @@ public partial class MainWindow : Window
         foreach (var field in GetDecalFieldOrderForCurrentButtonState())
         {
             var value = GetResolvedTemplateChildText(element, field);
-            var resolved = ResolveDecalReference(value, field, new HashSet<XElement>());
+            var resolved = ResolveDecalReference(value, field, CreateTextureTraversal());
             if (resolved is not null)
                 return resolved;
         }
@@ -3868,7 +4064,7 @@ public partial class MainWindow : Window
             foreach (var childName in GetDecalFieldOrderForCurrentButtonState())
             {
                 var value = GetDirectChildText(node, childName);
-                var resolved = ResolveDecalReference(value, $"{templateNodeName}/{childName}", new HashSet<XElement>());
+                var resolved = ResolveDecalReference(value, $"{templateNodeName}/{childName}", CreateTextureTraversal());
                 if (resolved is not null)
                     return resolved;
             }
@@ -3892,7 +4088,7 @@ public partial class MainWindow : Window
         };
     }
 
-    private DecalResolution? ResolveDecalReference(string? value, string sourceDescription, HashSet<XElement> seen)
+    private DecalResolution? ResolveDecalReference(string? value, string sourceDescription, ReferenceTraversal traversal)
     {
         if (string.IsNullOrWhiteSpace(value))
             return null;
@@ -3902,7 +4098,7 @@ public partial class MainWindow : Window
         ImageSource? image = null;
 
         if (sourceElement is not null)
-            image = TryResolveTextureImage(sourceElement, seen);
+            image = TryResolveTextureImage(sourceElement, traversal);
 
         image ??= LoadTextureImage(normalized);
         return image is null ? null : new DecalResolution(image, sourceElement, normalized, sourceDescription);
@@ -4247,7 +4443,7 @@ public partial class MainWindow : Window
 
     private ImageBrush? TryCreateRealTextureBrush(XElement element)
     {
-        var image = TryResolveTextureImage(element, new HashSet<XElement>());
+        var image = TryResolveTextureImage(element, CreateTextureTraversal());
         if (image is null)
             return null;
 
@@ -4259,15 +4455,17 @@ public partial class MainWindow : Window
         };
     }
 
-    private ImageSource? TryResolveTextureImage(XElement element, HashSet<XElement> seen)
+    private ImageSource? TryResolveTextureImage(XElement element, ReferenceTraversal traversal)
     {
+        EnsureDerivedStateCurrent();
         if (_document?.Root is null || GetCachedTextureSearchFolders().Count == 0)
             return null;
 
         if (_resolvedTextureCache.TryGetValue(element, out var cachedImage))
             return cachedImage;
 
-        if (!seen.Add(element))
+        using var visit = traversal.Enter(element);
+        if (visit is null)
             return null;
 
         ImageSource? resolved = null;
@@ -4277,7 +4475,8 @@ public partial class MainWindow : Window
             var texture = GetDirectChildText(element, "Texture")
                 ?? element.Descendants().FirstOrDefault(e => IsElementNamed(e, "Texture"))?.Value;
             resolved = LoadTextureImage(texture);
-            _resolvedTextureCache[element] = resolved;
+            if (!traversal.HasWarnings)
+                _resolvedTextureCache[element] = resolved;
             return resolved;
         }
 
@@ -4288,22 +4487,23 @@ public partial class MainWindow : Window
             {
                 var animationElement = ResolveItemElement(animationRef);
                 if (animationElement is not null)
-                    resolved = TryResolveTextureImage(animationElement, seen);
+                    resolved = TryResolveTextureImage(animationElement, traversal);
             }
 
             if (resolved is null)
-                resolved = TryResolveFrameImage(element, seen);
+                resolved = TryResolveFrameImage(element, traversal);
 
             if (resolved is null)
             {
                 var directTexture = GetDirectChildText(element, "Texture");
                 if (!string.IsNullOrWhiteSpace(directTexture))
-                    resolved = ResolveTextureReference(directTexture, seen);
+                    resolved = ResolveTextureReference(directTexture, traversal);
             }
 
             if (resolved is not null)
             {
-                _resolvedTextureCache[element] = resolved;
+                if (!traversal.HasWarnings)
+                    _resolvedTextureCache[element] = resolved;
                 return resolved;
             }
         }
@@ -4320,10 +4520,11 @@ public partial class MainWindow : Window
                     if (string.IsNullOrWhiteSpace(value))
                         continue;
 
-                    resolved = ResolveTextureReference(value, seen);
+                    resolved = ResolveTextureReference(value, traversal);
                     if (resolved is not null)
                     {
-                        _resolvedTextureCache[element] = resolved;
+                        if (!traversal.HasWarnings)
+                            _resolvedTextureCache[element] = resolved;
                         return resolved;
                     }
                 }
@@ -4335,10 +4536,11 @@ public partial class MainWindow : Window
             var value = GetDirectChildText(element, childName);
             if (string.IsNullOrWhiteSpace(value))
                 continue;
-            resolved = ResolveTextureReference(value, seen);
+            resolved = ResolveTextureReference(value, traversal);
             if (resolved is not null)
             {
-                _resolvedTextureCache[element] = resolved;
+                if (!traversal.HasWarnings)
+                    _resolvedTextureCache[element] = resolved;
                 return resolved;
             }
         }
@@ -4352,30 +4554,33 @@ public partial class MainWindow : Window
                 if (string.IsNullOrWhiteSpace(value))
                     continue;
 
-                resolved = ResolveTextureReference(value, seen);
+                resolved = ResolveTextureReference(value, traversal);
                 if (resolved is not null)
                 {
-                    _resolvedTextureCache[element] = resolved;
+                    if (!traversal.HasWarnings)
+                        _resolvedTextureCache[element] = resolved;
                     return resolved;
                 }
             }
 
             foreach (var child in template.Elements())
             {
-                resolved = TryResolveTextureImage(child, seen);
+                resolved = TryResolveTextureImage(child, traversal);
                 if (resolved is not null)
                 {
-                    _resolvedTextureCache[element] = resolved;
+                    if (!traversal.HasWarnings)
+                        _resolvedTextureCache[element] = resolved;
                     return resolved;
                 }
             }
         }
 
-        _resolvedTextureCache[element] = null;
+        if (!traversal.HasWarnings)
+            _resolvedTextureCache[element] = null;
         return null;
     }
 
-    private ImageSource? TryResolveFrameImage(XElement animationElement, HashSet<XElement> seen)
+    private ImageSource? TryResolveFrameImage(XElement animationElement, ReferenceTraversal traversal)
     {
         // EQ XML commonly uses <Frames> as the repeated frame node.
         var frame = animationElement.Elements().FirstOrDefault(e => IsElementNamed(e, "Frames") || IsElementNamed(e, "Frame"))
@@ -4384,7 +4589,7 @@ public partial class MainWindow : Window
             return null;
 
         var textureRef = GetDirectChildText(frame, "Texture") ?? GetDirectChildText(animationElement, "Texture");
-        var image = ResolveTextureReference(textureRef, seen);
+        var image = ResolveTextureReference(textureRef, traversal);
         if (image is not BitmapSource bitmap)
             return image;
 
@@ -4409,7 +4614,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private ImageSource? ResolveTextureReference(string? reference, HashSet<XElement> seen)
+    private ImageSource? ResolveTextureReference(string? reference, ReferenceTraversal traversal)
     {
         if (string.IsNullOrWhiteSpace(reference))
             return null;
@@ -4418,7 +4623,7 @@ public partial class MainWindow : Window
         var element = ResolveItemElement(name);
         if (element is not null)
         {
-            var image = TryResolveTextureImage(element, seen);
+            var image = TryResolveTextureImage(element, traversal);
             if (image is not null)
                 return image;
         }
@@ -4437,6 +4642,7 @@ public partial class MainWindow : Window
 
     private XElement? ResolveItemElement(string? name)
     {
+        EnsureDerivedStateCurrent();
         if (string.IsNullOrWhiteSpace(name))
             return null;
 
@@ -4452,6 +4658,18 @@ public partial class MainWindow : Window
 
     private void RebuildElementLookupIndexes()
     {
+        if (!ReferenceEquals(_observedDocument, _document))
+        {
+            _hierarchyTraversalIssues.Clear();
+            if (_observedDocument is not null)
+                _observedDocument.Changed -= AppliedDocument_Changed;
+            _observedDocument = _document;
+            if (_observedDocument is not null)
+                _observedDocument.Changed += AppliedDocument_Changed;
+        }
+        _derivedStateInvalid = false;
+        _layoutTraversalIssues.Clear();
+        _textureTraversalIssues.Clear();
         _localItemElementIndex.Clear();
         _resourceItemElementIndex.Clear();
         _resolvedTextureCache.Clear();
@@ -4459,9 +4677,38 @@ public partial class MainWindow : Window
         if (_document?.Root is not null)
             AddElementsToLookup(_document.Root.Descendants(), _localItemElementIndex, replaceExisting: false);
 
-        if (_resourceDocument?.Root is not null)
-            AddElementsToLookup(_resourceDocument.Root.Descendants(), _resourceItemElementIndex, replaceExisting: true);
+        AddElementsToLookup(GetExternalResourceElements(), _resourceItemElementIndex, replaceExisting: true);
     }
+
+    private void AppliedDocument_Changed(object? sender, XObjectChangeEventArgs e)
+    {
+        // Change notifications only invalidate state. Refresh after a complete mutation,
+        // never while LINQ to XML is still changing attributes/children.
+        _derivedStateInvalid = true;
+        _hierarchyInvalid |= sender is XAttribute attribute && attribute.Name.LocalName == "item"
+            || sender is XElement element && (element.Attribute("item") is not null
+                || IsHierarchyField(element) || e.ObjectChange == XObjectChange.Name)
+            || sender is XText text && text.Parent is not null && IsHierarchyField(text.Parent);
+    }
+
+    private static bool IsHierarchyField(XElement element) =>
+        element.Name.LocalName is "Pieces" or "Pages" or "ScreenID";
+
+    private void EnsureDerivedStateCurrent()
+    {
+        if (_derivedStateInvalid || !ReferenceEquals(_observedDocument, _document))
+            RebuildElementLookupIndexes();
+    }
+
+    private IEnumerable<XElement> GetExternalResourceElements() =>
+        _resourceDocument?.Root is null || ReferenceEquals(_resourceDocument, _document)
+            ? Enumerable.Empty<XElement>()
+            : _resourceDocument.Root.Descendants().Where(element =>
+                !string.Equals(GetResourceSourcePath(element), _resourceContextFilePath, StringComparison.OrdinalIgnoreCase));
+
+    // Keep source element identities and provenance; never clone the active overlay.
+    private IEnumerable<XElement> GetCurrentResourceElements() =>
+        (_document?.Descendants() ?? Enumerable.Empty<XElement>()).Concat(GetExternalResourceElements());
 
     private static void AddElementsToLookup(IEnumerable<XElement> elements, Dictionary<string, XElement> lookup, bool replaceExisting)
     {
@@ -4531,9 +4778,21 @@ public partial class MainWindow : Window
     }
 
 
+    private ReferenceTraversal CreateTextureTraversal() => new("Texture image", _textureTraversalIssues);
+
     private string? FindResolvedTextureFile(XElement? element)
     {
+        EnsureDerivedStateCurrent();
+        return FindResolvedTextureFileCore(element, new ReferenceTraversal("Texture file", _textureTraversalIssues));
+    }
+
+    private string? FindResolvedTextureFileCore(XElement? element, ReferenceTraversal traversal)
+    {
         if (element is null)
+            return null;
+
+        using var visit = traversal.Enter(element);
+        if (visit is null)
             return null;
 
         if (IsElementNamed(element, "TextureInfo"))
@@ -4558,7 +4817,7 @@ public partial class MainWindow : Window
 
             var normalized = NormalizeTextureReference(reference);
             var referencedElement = ResolveItemElement(normalized);
-            var path = referencedElement is not null ? FindResolvedTextureFile(referencedElement) : FindTextureFile(normalized);
+            var path = referencedElement is not null ? FindResolvedTextureFileCore(referencedElement, traversal) : FindTextureFile(normalized);
             if (path is not null)
                 return path;
         }
@@ -5081,7 +5340,7 @@ public partial class MainWindow : Window
             if (string.IsNullOrWhiteSpace(reference))
                 continue;
 
-            var image = ResolveTextureReference(reference, new HashSet<XElement>());
+            var image = ResolveTextureReference(reference, CreateTextureTraversal());
             if (image is not null)
             {
                 return CreateContainerImageBrush(image);
@@ -5302,7 +5561,7 @@ public partial class MainWindow : Window
             if (string.IsNullOrWhiteSpace(reference))
                 continue;
 
-            var image = ResolveTextureReference(reference, new HashSet<XElement>());
+            var image = ResolveTextureReference(reference, CreateTextureTraversal());
             if (image is not null)
             {
                 return new ImageBrush(image)
@@ -5931,6 +6190,9 @@ public partial class MainWindow : Window
 
     private void StartElementDrag(Point startPoint)
     {
+        if (!CanModifyTargets())
+            return;
+
         _isDraggingPreviewBox = true;
         _dragStartPoint = startPoint;
         _pendingDragDeltaX = 0;
@@ -6065,7 +6327,8 @@ public partial class MainWindow : Window
 
         if ((dx != 0 || dy != 0) && changedElements.Count > 0)
         {
-            SaveUndoSnapshot("move element(s)");
+            if (!SaveUndoSnapshot("move element(s)", changedElements.Cast<XObject>().ToArray()))
+                return;
             foreach (var element in changedElements)
                 EqXmlInspector.OffsetLocation(element, dx, dy);
 
@@ -6081,6 +6344,9 @@ public partial class MainWindow : Window
 
     private void ResizeHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (!CanModifyTargets())
+            return;
+
         if (sender is not Rectangle { Tag: XElement element })
             return;
 
@@ -6117,7 +6383,8 @@ public partial class MainWindow : Window
 
         var newWidth = Math.Max(1, (int)Math.Round(box.Width));
         var newHeight = Math.Max(1, (int)Math.Round(box.Height));
-        SaveUndoSnapshot("resize element");
+        if (!SaveUndoSnapshot("resize element", element))
+            return;
         EqXmlInspector.SetSize(element, newWidth, newHeight);
         RefreshSelectedPropertyPanel();
         RenderPreview(_currentPreviewRoot, element);
@@ -6237,6 +6504,12 @@ public partial class MainWindow : Window
 
     private void PropertyGrid_BeginningEdit(object sender, DataGridBeginningEditEventArgs e)
     {
+        if (!CanModifyTargets())
+        {
+            e.Cancel = true;
+            return;
+        }
+
         if (e.Row.Item is PropertyRow row && !row.IsEditable)
         {
             e.Cancel = true;
@@ -6259,7 +6532,8 @@ public partial class MainWindow : Window
 
         try
         {
-            SaveUndoSnapshot($"edit XML property {row.Property}");
+            if (!SaveUndoSnapshot($"edit XML property {row.Property}"))
+                return;
             var changed = EqXmlInspector.SetEditablePropertyValue(_selectedElement, row.Property, row.Value);
             if (!changed)
             {
@@ -6296,6 +6570,9 @@ public partial class MainWindow : Window
 
     private void PickTextColor_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanModifyTargets())
+            return;
+
         if (_selectedElement is null)
         {
             StatusText.Text = "Select an element before choosing TextColor.";
@@ -6308,7 +6585,8 @@ public partial class MainWindow : Window
 
         TextColorTextBox.Text = FormatRgb(picked);
         UpdateTextColorPreviewSwatch(TextColorTextBox.Text);
-        SaveUndoSnapshot("pick TextColor");
+        if (!SaveUndoSnapshot("pick TextColor"))
+            return;
         EqXmlInspector.SetDirectChildValue(_selectedElement, "TextColor", TextColorTextBox.Text, removeIfBlank: true);
         RefreshSelectedPropertyPanel();
         RenderPreview(_currentPreviewRoot, _selectedElement);
@@ -6317,6 +6595,9 @@ public partial class MainWindow : Window
 
     private void PickPropertyColor_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanModifyTargets())
+            return;
+
         if (_selectedElement is null)
         {
             StatusText.Text = "Select an element and an RGB property row before choosing a colour.";
@@ -6519,7 +6800,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot("rename element and update Pieces references");
+        if (!SaveUndoSnapshot("rename element and update Pieces references"))
+            return;
         if (_selectedElement.Attribute("item") is not null)
             EqXmlInspector.SetItemName(_selectedElement, newName);
         else
@@ -6559,7 +6841,8 @@ public partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(screenId))
             EqXmlInspector.SetScreenId(duplicate, newName);
 
-        SaveUndoSnapshot("duplicate element with unique item name");
+        if (!SaveUndoSnapshot("duplicate element with unique item name"))
+            return;
         _selectedElement.AddAfterSelf(duplicate);
         AfterSmartBulkXmlChange($"Duplicated {baseName} as {newName}.", duplicate);
     }
@@ -6712,7 +6995,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot(undoName);
+        if (!SaveUndoSnapshot(undoName))
+            return;
         foreach (var element in selected)
             EqXmlInspector.SetDirectChildValue(element, "Visible", visible ? "true" : "false", removeIfBlank: false);
 
@@ -6731,7 +7015,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot(undoName);
+        if (!SaveUndoSnapshot(undoName))
+            return;
         foreach (var element in selected)
         {
             var comment = new XComment(element.ToString(SaveOptions.DisableFormatting));
@@ -6758,7 +7043,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot("add selected element to parent Pieces");
+        if (!SaveUndoSnapshot("add selected element to parent Pieces"))
+            return;
         AddPiecesReference(parent, _selectedElement);
         AfterSmartBulkXmlChange($"Added Pieces reference for {EqXmlInspector.GetDisplayName(_selectedElement)} to {EqXmlInspector.GetDisplayName(parent)}.", _selectedElement);
     }
@@ -6778,7 +7064,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot("move selected XML definition into parent");
+        if (!SaveUndoSnapshot("move selected XML definition into parent"))
+            return;
         AddPiecesReference(parent, _selectedElement);
         _selectedElement.Remove();
         parent.Add(_selectedElement);
@@ -6850,7 +7137,8 @@ public partial class MainWindow : Window
         if (index < 0 || newIndex < 0 || newIndex >= pieceElements.Count)
             return;
 
-        SaveUndoSnapshot("reorder Pieces");
+        if (!SaveUndoSnapshot("reorder Pieces", row.XmlElement))
+            return;
         var moving = row.XmlElement;
         moving.Remove();
         if (direction < 0)
@@ -6882,7 +7170,8 @@ public partial class MainWindow : Window
         if (selected.Count == 0)
             return;
 
-        SaveUndoSnapshot("bulk move selected elements");
+        if (!SaveUndoSnapshot("bulk move selected elements"))
+            return;
         foreach (var element in selected)
         {
             var loc = EqXmlInspector.GetElementLocation(element) ?? (x: 0, y: 0);
@@ -6898,7 +7187,8 @@ public partial class MainWindow : Window
         if (selected.Count == 0)
             return;
 
-        SaveUndoSnapshot("bulk resize selected elements");
+        if (!SaveUndoSnapshot("bulk resize selected elements"))
+            return;
         foreach (var element in selected)
         {
             var size = EqXmlInspector.GetElementSize(element) ?? (cx: 1, cy: 1);
@@ -6928,7 +7218,8 @@ public partial class MainWindow : Window
         var top = boxes.Min(b => b.Loc.y);
         var bottom = boxes.Max(b => b.Loc.y + b.Size.cy);
 
-        SaveUndoSnapshot("bulk align");
+        if (!SaveUndoSnapshot("bulk align"))
+            return;
         foreach (var box in boxes)
         {
             var x = box.Loc.x;
@@ -6963,7 +7254,8 @@ public partial class MainWindow : Window
         var last = horizontal ? boxes.Last().Loc.x : boxes.Last().Loc.y;
         var step = (last - first) / (double)(boxes.Count - 1);
 
-        SaveUndoSnapshot("bulk distribute");
+        if (!SaveUndoSnapshot("bulk distribute"))
+            return;
         for (var i = 0; i < boxes.Count; i++)
         {
             var x = boxes[i].Loc.x;
@@ -6987,7 +7279,8 @@ public partial class MainWindow : Window
 
         var selected = GetSelectedEditableElements();
         var primarySize = EqXmlInspector.GetElementSize(_selectedElement) ?? (cx: 1, cy: 1);
-        SaveUndoSnapshot("bulk match size");
+        if (!SaveUndoSnapshot("bulk match size"))
+            return;
         foreach (var element in selected)
         {
             var size = EqXmlInspector.GetElementSize(element) ?? (cx: 1, cy: 1);
@@ -7017,7 +7310,8 @@ public partial class MainWindow : Window
         }
 
         var selected = GetSelectedEditableElements();
-        SaveUndoSnapshot("bulk paste position/size");
+        if (!SaveUndoSnapshot("bulk paste position/size"))
+            return;
         foreach (var element in selected)
         {
             EqXmlInspector.SetLocation(element, _copiedBulkLayout.Value.x, _copiedBulkLayout.Value.y);
@@ -7036,7 +7330,8 @@ public partial class MainWindow : Window
         }
 
         var selected = GetSelectedEditableElements();
-        SaveUndoSnapshot("bulk scale selected elements");
+        if (!SaveUndoSnapshot("bulk scale selected elements"))
+            return;
         foreach (var element in selected)
         {
             var loc = EqXmlInspector.GetElementLocation(element) ?? (x: 0, y: 0);
@@ -7069,7 +7364,8 @@ public partial class MainWindow : Window
     private void BulkSetDirectChild(string childName, string value, string undoName)
     {
         var selected = GetSelectedEditableElements();
-        SaveUndoSnapshot(undoName);
+        if (!SaveUndoSnapshot(undoName))
+            return;
         foreach (var element in selected)
             EqXmlInspector.SetDirectChildValue(element, childName, value, removeIfBlank: true);
 
@@ -7084,7 +7380,8 @@ public partial class MainWindow : Window
         var db = ParseNullableInt(BulkBottomOffsetTextBox.Text) ?? 0;
         var selected = GetSelectedEditableElements();
 
-        SaveUndoSnapshot("bulk change offsets");
+        if (!SaveUndoSnapshot("bulk change offsets"))
+            return;
         foreach (var element in selected)
         {
             AddOffsetDelta(element, "LeftAnchorOffset", dl);
@@ -7115,7 +7412,8 @@ public partial class MainWindow : Window
         }
 
         var anyChanged = false;
-        SaveUndoSnapshot("apply layout values");
+        if (!SaveUndoSnapshot("apply layout values"))
+            return;
         foreach (var element in _selectedElements.Where(e => !_lockedElements.Contains(e)).ToList())
         {
             var currentLocation = EqXmlInspector.GetElementLocation(element) ?? (x: 0, y: 0);
@@ -7198,6 +7496,8 @@ public partial class MainWindow : Window
 
         if (anyChanged)
         {
+            BuildTree(_document!);
+            RefreshScreenSelector(_activeScreen);
             RefreshSelectedPropertyPanel();
             RenderPreview(_currentPreviewRoot, _selectedElement);
             MarkDirty($"Applied layout/properties to {_selectedElements.Count} selected element(s). Save to write changes to XML.");
@@ -7206,6 +7506,7 @@ public partial class MainWindow : Window
 
     private void UpdateLayoutEditorFields()
     {
+        UpdateSelectionOwnership();
         SelectionCountText.Text = _selectedElements.Count switch
         {
             0 => "No element selected",
@@ -7448,7 +7749,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot("nudge element(s)");
+        if (!SaveUndoSnapshot("nudge element(s)"))
+            return;
         foreach (var element in movableElements)
             EqXmlInspector.OffsetLocation(element, dx, dy);
 
@@ -7457,9 +7759,11 @@ public partial class MainWindow : Window
         MarkDirty($"Nudged {movableElements.Count} selected element(s): ΔX={dx}, ΔY={dy}.");
     }
 
+    private static bool IsTextEditingFocus() => Keyboard.FocusedElement is TextBoxBase;
+
     private void MainWindow_KeyDown(object sender, KeyEventArgs e)
     {
-        if (Keyboard.FocusedElement is TextBox && e.Key != Key.Escape)
+        if (IsTextEditingFocus())
             return;
 
         if (e.Key == Key.Escape)
@@ -7818,7 +8122,7 @@ public partial class MainWindow : Window
             XmlLineNumberBox.Foreground = new SolidColorBrush(darkMode ? Color.FromRgb(148, 163, 184) : Color.FromRgb(107, 114, 128));
         }
 
-        if (XmlCodeEditor?.Document is not null)
+        if (!_xmlEditBuffer.HasPendingChanges && XmlCodeEditor?.Document is not null)
         {
             var currentText = GetXmlEditorText();
             SetXmlEditorText(currentText);
@@ -8084,37 +8388,53 @@ public partial class MainWindow : Window
     private void CreateGauge_Click(object sender, RoutedEventArgs e) => CreateNewElement("Gauge");
     private void CreateInvSlot_Click(object sender, RoutedEventArgs e) => CreateNewElement("InvSlot");
 
-    private void SaveUndoSnapshot(string reason)
+    private bool SaveUndoSnapshot(string reason, params XObject?[] targets)
     {
-        if (_document?.Root is null)
-            return;
+        if (_document?.Root is null || !CanModifyTargets(targets))
+            return false;
 
-        _undoStack.Push(_document.ToString(SaveOptions.DisableFormatting));
+        PushUndoSnapshot(_document, reason);
+        return true;
+    }
+
+    private static string SerializeDocumentSnapshot(XDocument document) =>
+        (document.Declaration is null ? string.Empty : document.Declaration + Environment.NewLine)
+        + document.ToString(SaveOptions.DisableFormatting);
+
+    private void PushUndoSnapshot(XDocument document, string reason)
+    {
+        _undoStack.Push(SerializeDocumentSnapshot(document));
         _redoStack.Clear();
         StatusText.Text = $"Saved undo point: {reason}.";
     }
 
     private void Undo()
     {
+        if (!CanModifyAppliedDocument())
+            return;
+
         if (_document?.Root is null || _undoStack.Count == 0)
         {
             StatusText.Text = "Nothing to undo.";
             return;
         }
 
-        _redoStack.Push(_document.ToString(SaveOptions.DisableFormatting));
+        _redoStack.Push(SerializeDocumentSnapshot(_document));
         RestoreDocumentFromSnapshot(_undoStack.Pop(), markDirty: true, "Undid last edit.");
     }
 
     private void Redo()
     {
+        if (!CanModifyAppliedDocument())
+            return;
+
         if (_document?.Root is null || _redoStack.Count == 0)
         {
             StatusText.Text = "Nothing to redo.";
             return;
         }
 
-        _undoStack.Push(_document.ToString(SaveOptions.DisableFormatting));
+        _undoStack.Push(SerializeDocumentSnapshot(_document));
         RestoreDocumentFromSnapshot(_redoStack.Pop(), markDirty: true, "Redid edit.");
     }
 
@@ -8123,6 +8443,8 @@ public partial class MainWindow : Window
         try
         {
             _document = XDocument.Parse(xml, LoadOptions.PreserveWhitespace | LoadOptions.SetLineInfo);
+            RebuildElementLookupIndexes();
+            _activePageByContainer.Clear();
             _activeScreen = EqXmlInspector.FindDefaultPreviewRoot(_document);
             RefreshScreenSelector(_activeScreen);
             BuildTree(_document);
@@ -8145,6 +8467,8 @@ public partial class MainWindow : Window
             RefreshPiecesManagerForSelection();
             RefreshCommentedElementsPanel(showStatus: false);
             RefreshBackupsPanel(showStatus: false);
+            RefreshTextureTemplatePanel(showStatus: false);
+            UpdateSelectionOwnership();
             _hasUnsavedChanges = markDirty;
             UpdateWindowTitle();
             StatusText.Text = status;
@@ -8178,7 +8502,8 @@ public partial class MainWindow : Window
         }
 
         var screen = GetCurrentPiecesManagerScreen();
-        SaveUndoSnapshot("duplicate element");
+        if (!SaveUndoSnapshot("duplicate element", screen))
+            return;
         var clone = EqXmlInspector.DuplicateElement(_selectedElement, screen, GetGridSize(), GetGridSize());
         BuildTree(_document!);
         RenderPreview(EqXmlInspector.FindPreviewRoot(clone), clone);
@@ -8190,12 +8515,18 @@ public partial class MainWindow : Window
 
     private void CreateNewElement(string elementType)
     {
+        if (!CanModifyTargets())
+            return;
+
         var screen = GetCurrentPiecesManagerScreen();
         if (screen is null)
         {
             StatusText.Text = "Select or preview a Screen before creating a new element.";
             return;
         }
+
+        if (!CanModifyTargets(screen))
+            return;
 
         var defaultCanvasPoint = _contextCanvasPoint ?? new Point(PreviewCanvasPadding + 10, PreviewCanvasPadding + 10);
         var defaultX = SnapToGridCheckBox.IsChecked == true ? SnapValue(defaultCanvasPoint.X - PreviewCanvasPadding) : (int)Math.Round(defaultCanvasPoint.X - PreviewCanvasPadding);
@@ -8207,7 +8538,8 @@ public partial class MainWindow : Window
         if (options is null)
             return;
 
-        SaveUndoSnapshot($"create new {elementType}");
+        if (!SaveUndoSnapshot($"create new {elementType}", screen))
+            return;
         var created = EqXmlInspector.CreateNewVisualElement(
             screen,
             elementType,
@@ -8390,6 +8722,9 @@ public partial class MainWindow : Window
 
     private void DeleteSelected()
     {
+        if (!CanModifyTargets())
+            return;
+
         if (_selectedElements.Count == 0)
         {
             StatusText.Text = "No selected elements to delete.";
@@ -8440,7 +8775,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot("delete selected element(s)");
+        if (!SaveUndoSnapshot("delete selected element(s)"))
+            return;
 
         if (_document?.Root is not null && itemNames.Count > 0)
         {
@@ -8621,6 +8957,9 @@ public partial class MainWindow : Window
 
     private void CommentOutSelected()
     {
+        if (!CanModifyTargets())
+            return;
+
         if (_selectedElements.Count == 0)
         {
             StatusText.Text = "No selected elements to comment out.";
@@ -8648,7 +8987,8 @@ public partial class MainWindow : Window
         if (result != MessageBoxResult.Yes)
             return;
 
-        SaveUndoSnapshot("comment out selected element(s)");
+        if (!SaveUndoSnapshot("comment out selected element(s)"))
+            return;
 
         var itemNames = selectedForComment
             .Select(GetItemName)
@@ -8698,7 +9038,8 @@ public partial class MainWindow : Window
 
         var candidates = _document.DescendantNodes().OfType<XComment>().ToList();
         var restored = 0;
-        SaveUndoSnapshot("restore commented element(s)");
+        if (!SaveUndoSnapshot("restore commented element(s)"))
+            return;
 
         foreach (var comment in candidates)
         {
@@ -8756,7 +9097,8 @@ public partial class MainWindow : Window
 
         try
         {
-            SaveUndoSnapshot("restore selected commented element");
+            if (!SaveUndoSnapshot("restore selected commented element", row.Comment))
+                return;
             var restoredElements = ParseCommentedElements(row.Comment).ToList();
             if (restoredElements.Count == 0)
             {
@@ -9069,9 +9411,13 @@ public partial class MainWindow : Window
 
     private void RefreshSelectedResourceTrace()
     {
+        EnsureDerivedStateCurrent();
         if (ResourceTraceTextBox is null)
             return;
         SetResourceTraceText(BuildSelectedResourceTrace(_selectedElement));
+        UpdateReferenceTraversalNotice();
+        if (_textureTraversalIssues.Count > 0)
+            RefreshValidationPanel(showStatus: false);
     }
 
     private string BuildSelectedResourceTrace(XElement? element)
@@ -9287,7 +9633,7 @@ public partial class MainWindow : Window
             var xmlSource = ResolveItemElement(normalized);
             ImageSource? image = null;
             if (xmlSource is not null)
-                image = TryResolveTextureImage(xmlSource, new HashSet<XElement>());
+                image = TryResolveTextureImage(xmlSource, CreateTextureTraversal());
             image ??= LoadTextureImage(normalized);
             var fileSource = xmlSource is null ? FindTextureFile(normalized) : FindResolvedTextureFile(xmlSource) ?? FindTextureFile(GetPrimaryFrameTextureName(xmlSource) ?? normalized);
             lines.Add($"ButtonDrawTemplate/{field}: {normalized} | XML: {(xmlSource is null ? "no" : EqXmlInspector.GetDisplayName(xmlSource))} | image: {(image is null ? "no" : "yes")} | texture file: {(fileSource is null ? "not found" : fileSource)}");
@@ -9446,8 +9792,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        var reportDocument = _resourceDocument ?? _document;
-        var rows = EqXmlInspector.GetTextureTemplateRows(reportDocument);
+        EnsureDerivedStateCurrent();
+        var rows = EqXmlInspector.GetTextureTemplateRows(GetCurrentResourceElements());
         if (TextureTemplateLoadedOnlyCheckBox?.IsChecked == true)
         {
             var loadedLookup = BuildLoadedSessionTextureLookup();
@@ -9881,6 +10227,7 @@ public partial class MainWindow : Window
 
     private XElement? FindBestResourceElementFromText(string? text, out string? resolvedLabel)
     {
+        EnsureDerivedStateCurrent();
         resolvedLabel = null;
         if (string.IsNullOrWhiteSpace(text))
             return null;
@@ -10131,11 +10478,11 @@ public partial class MainWindow : Window
         var textureFiles = _textureFileIndex.Values.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(IOPath.GetFileName, StringComparer.OrdinalIgnoreCase).ToList();
         Add("Texture index", $"{textureFiles.Count} file(s)", textureFiles.Count == 0 ? "Empty" : "Indexed", $"{folders.Count} folder(s)", textureFiles.Count == 0 ? "No texture files are indexed. Preview/Hybrid may fall back to approximate colours." : "Texture file names and extensionless stems are indexed for lookup.");
 
-        var reportDocument = _resourceDocument ?? _document;
-        if (reportDocument?.Root is not null)
+        EnsureDerivedStateCurrent();
+        if (_document?.Root is not null)
         {
-            var keyedElements = reportDocument.Descendants()
-                .SelectMany(e => GetResourceKeys(e).Select(key => new { Key = key, Element = e }))
+            var keyedElements = GetCurrentResourceElements()
+                .SelectMany(e => GetResourceKeys(e).Distinct(StringComparer.OrdinalIgnoreCase).Select(key => new { Key = key, Element = e }))
                 .GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Count() > 1)
                 .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
@@ -10156,7 +10503,7 @@ public partial class MainWindow : Window
                 Add("Duplicate item key", group.Key, "Duplicate", string.Join("; ", sources), $"{effectiveGroup.Count} non-default-overridden definitions share this item/ScreenID key. Default UI duplicates are hidden when the current UI folder has its own definition.", effectiveGroup.First());
             }
 
-            var textureRows = EqXmlInspector.GetTextureTemplateRows(reportDocument);
+            var textureRows = EqXmlInspector.GetTextureTemplateRows(GetCurrentResourceElements());
             foreach (var row in textureRows)
             {
                 var unresolved = row.Status.Contains("Missing", StringComparison.OrdinalIgnoreCase)
@@ -10314,6 +10661,7 @@ public partial class MainWindow : Window
 
     private void RefreshValidationPanel(bool showStatus)
     {
+        EnsureDerivedStateCurrent();
         if (_document is null)
         {
             _lastValidationIssues = Array.Empty<ValidationIssue>();
@@ -10324,7 +10672,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _lastValidationIssues = EqXmlInspector.ValidateDocument(_document);
+        _lastValidationIssues = EqXmlInspector.ValidateDocument(_document).Concat(GetReferenceTraversalIssues()).ToList();
         ValidationGrid.ItemsSource = new ObservableCollection<ValidationIssue>(_lastValidationIssues);
 
         var errors = _lastValidationIssues.Count(i => string.Equals(i.Severity, "Error", StringComparison.OrdinalIgnoreCase));
@@ -10337,10 +10685,11 @@ public partial class MainWindow : Window
 
     private bool ConfirmSaveWithValidationIssues()
     {
+        EnsureDerivedStateCurrent();
         if (_document is null)
             return true;
 
-        _lastValidationIssues = EqXmlInspector.ValidateDocument(_document);
+        _lastValidationIssues = EqXmlInspector.ValidateDocument(_document).Concat(GetReferenceTraversalIssues()).ToList();
         ValidationGrid.ItemsSource = new ObservableCollection<ValidationIssue>(_lastValidationIssues);
         var seriousCount = _lastValidationIssues.Count(i => string.Equals(i.Severity, "Error", StringComparison.OrdinalIgnoreCase) || string.Equals(i.Severity, "Warning", StringComparison.OrdinalIgnoreCase));
         var errorCount = _lastValidationIssues.Count(i => string.Equals(i.Severity, "Error", StringComparison.OrdinalIgnoreCase));
@@ -10626,7 +10975,8 @@ public partial class MainWindow : Window
             return;
         }
 
-        SaveUndoSnapshot("add Pieces entry");
+        if (!SaveUndoSnapshot("add Pieces entry", screen, elementToAdd))
+            return;
         if (EqXmlInspector.AddPieceToScreen(screen, elementToAdd))
         {
             RefreshPiecesManagerForSelection();
@@ -10648,7 +10998,8 @@ public partial class MainWindow : Window
         }
 
         var name = selectedPiece.Name;
-        SaveUndoSnapshot("remove Pieces entry");
+        if (!SaveUndoSnapshot("remove Pieces entry", selectedPiece.PieceElement))
+            return;
         if (EqXmlInspector.RemovePieceReference(selectedPiece.PieceElement))
         {
             RefreshPiecesManagerForSelection();

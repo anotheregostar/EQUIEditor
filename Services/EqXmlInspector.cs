@@ -147,12 +147,12 @@ public static class EqXmlInspector
 
 
     public static IReadOnlyList<TextureTemplateRow> GetTextureTemplateRows(XDocument document)
+        => GetTextureTemplateRows(document.Descendants());
+
+    public static IReadOnlyList<TextureTemplateRow> GetTextureTemplateRows(IEnumerable<XElement> elements)
     {
         var rows = new List<TextureTemplateRow>();
-        if (document.Root is null)
-            return rows;
-
-        var all = document.Descendants().ToList();
+        var all = elements.ToList();
         var itemLookup = all
             .Where(e => !string.IsNullOrWhiteSpace(GetAttributeValue(e, "item")))
             .GroupBy(e => GetAttributeValue(e, "item")!.Trim(), StringComparer.OrdinalIgnoreCase)
@@ -326,7 +326,7 @@ public static class EqXmlInspector
         yElement.Value = (currentY + deltaY).ToString();
     }
 
-    public static IReadOnlyList<EqVisualElement> GetVisualElements(XElement previewRoot, bool includePreviewRootLocation = false, bool resolveLayouts = true, bool hideHiddenContainers = true, IReadOnlyDictionary<XElement, string>? activePageByContainer = null, int? previewRootTitlebarHeight = null)
+    public static IReadOnlyList<EqVisualElement> GetVisualElements(XElement previewRoot, bool includePreviewRootLocation = false, bool resolveLayouts = true, bool hideHiddenContainers = true, IReadOnlyDictionary<XElement, string>? activePageByContainer = null, int? previewRootTitlebarHeight = null, ICollection<ValidationIssue>? traversalIssues = null)
     {
         var elements = new List<EqVisualElement>();
         if (previewRoot.Document?.Root is null)
@@ -335,6 +335,8 @@ public static class EqXmlInspector
         var itemLookup = CreateItemLookup(previewRoot.Document);
         var rootLocation = includePreviewRootLocation ? (GetLocation(previewRoot) ?? (x: 0, y: 0)) : (x: 0, y: 0);
         var seenDepth = new Dictionary<XElement, int>();
+        var layoutTraversal = new ReferenceTraversal("Layout", traversalIssues);
+        var sizeTraversal = new PreviewSizeContext(traversalIssues);
         var drawCounter = 0;
 
         void AddOrReplaceVisual(EqVisualElement visual, int depth)
@@ -397,10 +399,22 @@ public static class EqXmlInspector
 
         void AddResolved(XElement element, int absoluteX, int absoluteY, bool isRoot, bool isLayoutControlled, bool hiddenByContainer, string? parentName, string? note, (int cx, int cy)? parentClientSize = null, int depth = 0)
         {
+            using var visit = layoutTraversal.Enter(element);
+            if (visit is null)
+                return;
+            // Retain the 3.0.39 shallower/direct placement rule while bounding repeated expansion.
+            // A reference cycle is detected before considering a prior visual.
+            if (seenDepth.TryGetValue(element, out var priorDepth) && priorDepth <= depth)
+                return;
+            AddResolvedCore(element, absoluteX, absoluteY, isRoot, isLayoutControlled, hiddenByContainer, parentName, note, parentClientSize, depth);
+        }
+
+        void AddResolvedCore(XElement element, int absoluteX, int absoluteY, bool isRoot, bool isLayoutControlled, bool hiddenByContainer, string? parentName, string? note, (int cx, int cy)? parentClientSize, int depth)
+        {
             if (!KnownVisualElements.Contains(element.Name.LocalName))
                 return;
 
-            var size = GetAnchorAwareSize(element, parentClientSize, itemLookup);
+            var size = GetAnchorAwareSize(element, parentClientSize, itemLookup, sizeTraversal);
             var ownLoc = isRoot ? (x: 0, y: 0) : (GetAnchorAwareLocation(element, parentClientSize) ?? GetAnchorLocation(element) ?? (x: 0, y: 0));
             var x = isRoot ? absoluteX : absoluteX + ownLoc.x;
             var y = isRoot ? absoluteY : absoluteY + ownLoc.y;
@@ -486,7 +500,7 @@ public static class EqXmlInspector
             // first referenced piece has the full Size/template data; later pieces may only be
             // names/EQTypes. The preview resolver must therefore use the first piece as the
             // layout cell template instead of dropping later pieces that have no direct Size.
-            var firstTemplateSize = GetPreviewSize(pieces[0], itemLookup) ?? GetSize(pieces[0]) ?? (cx: 24, cy: 24);
+            var firstTemplateSize = GetPreviewSize(pieces[0], itemLookup, sizeTraversal) ?? GetSize(pieces[0]) ?? (cx: 24, cy: 24);
             var useFirstPieceTemplate = string.Equals(GetDirectChildValue(layout, "FirstPieceTemplate"), "true", StringComparison.OrdinalIgnoreCase);
             var cellW = Math.Max(1, TryParseInt(GetDirectChildValue(layout, "CellWidth"))
                 ?? TryParseInt(GetDirectChildValue(layout, "ColumnWidth"))
@@ -564,12 +578,22 @@ public static class EqXmlInspector
 
         void AddResolvedAt(XElement child, int positionedX, int positionedY, XElement layout, bool hidden, string note, int depth, (int cx, int cy)? templateSize)
         {
+            using var visit = layoutTraversal.Enter(child);
+            if (visit is null)
+                return;
+            if (seenDepth.TryGetValue(child, out var priorDepth) && priorDepth <= depth)
+                return;
+            AddResolvedAtCore(child, positionedX, positionedY, layout, hidden, note, depth, templateSize);
+        }
+
+        void AddResolvedAtCore(XElement child, int positionedX, int positionedY, XElement layout, bool hidden, string note, int depth, (int cx, int cy)? templateSize)
+        {
             // Add at a computed layout position. Direct Location is intentionally ignored here because EQ layout boxes own placement.
             // If FirstPieceTemplate=true, later pieces may omit Size and inherit the first piece's tile dimensions.
             if (!KnownVisualElements.Contains(child.Name.LocalName))
                 return;
 
-            var size = GetAnchorAwareSize(child, null, itemLookup) ?? templateSize;
+            var size = GetAnchorAwareSize(child, null, itemLookup, sizeTraversal) ?? templateSize;
             if (size is not null)
             {
                 var info = CreateInfo(child);
@@ -658,7 +682,29 @@ public static class EqXmlInspector
     }
 
 
-    private static (int cx, int cy)? GetPreviewSize(XElement element, IReadOnlyDictionary<string, XElement> itemLookup)
+    private sealed class PreviewSizeContext
+    {
+        public ReferenceTraversal Traversal { get; }
+        public Dictionary<XElement, (int cx, int cy)?> Cache { get; } = new();
+        public PreviewSizeContext(ICollection<ValidationIssue>? issues) => Traversal = new ReferenceTraversal("Size inference", issues);
+    }
+
+    private static (int cx, int cy)? GetPreviewSize(XElement element, IReadOnlyDictionary<string, XElement> itemLookup, PreviewSizeContext context)
+    {
+        if (context.Cache.TryGetValue(element, out var cached))
+            return cached;
+        using var visit = context.Traversal.Enter(element);
+        if (visit is null)
+            return null;
+        var size = GetPreviewSizeCore(element, itemLookup, context);
+        // A fallback caused by a cycle/depth/work cut is path-dependent. Do not
+        // publish it as an authoritative size for later shared-reference paths.
+        if (!context.Traversal.HasWarnings)
+            context.Cache[element] = size;
+        return size;
+    }
+
+    private static (int cx, int cy)? GetPreviewSizeCore(XElement element, IReadOnlyDictionary<string, XElement> itemLookup, PreviewSizeContext context)
     {
         var directSize = GetSize(element);
         if (directSize is not null)
@@ -672,13 +718,13 @@ public static class EqXmlInspector
                 var maxRight = pageRefs.Select(page =>
                 {
                     var loc = GetLocation(page) ?? (x: 0, y: 0);
-                    var size = GetPreviewSize(page, itemLookup) ?? GetSize(page) ?? (cx: 120, cy: 80);
+                    var size = GetPreviewSize(page, itemLookup, context) ?? GetSize(page) ?? (cx: 120, cy: 80);
                     return GetContainerContentLeftOffset(element) + loc.x + size.cx;
                 }).DefaultIfEmpty(120).Max();
                 var maxBottom = pageRefs.Select(page =>
                 {
                     var loc = GetLocation(page) ?? (x: 0, y: 0);
-                    var size = GetPreviewSize(page, itemLookup) ?? GetSize(page) ?? (cx: 120, cy: 80);
+                    var size = GetPreviewSize(page, itemLookup, context) ?? GetSize(page) ?? (cx: 120, cy: 80);
                     return GetContainerContentTopOffset(element) + loc.y + size.cy;
                 }).DefaultIfEmpty(100).Max();
                 return (Math.Max(40, maxRight), Math.Max(GetTabStripHeight(element) + 20, maxBottom));
@@ -696,7 +742,7 @@ public static class EqXmlInspector
                 foreach (var piece in pieces)
                 {
                     var loc = GetLocation(piece) ?? (x: 0, y: 0);
-                    var size = GetPreviewSize(piece, itemLookup) ?? GetSize(piece) ?? (cx: 24, cy: 24);
+                    var size = GetPreviewSize(piece, itemLookup, context) ?? GetSize(piece) ?? (cx: 24, cy: 24);
                     maxRight = Math.Max(maxRight, loc.x + size.cx);
                     maxBottom = Math.Max(maxBottom, loc.y + size.cy);
                 }
@@ -858,7 +904,7 @@ public static class EqXmlInspector
         return GetLocation(element) ?? GetAnchoredLocation(element, parentClientSize);
     }
 
-    private static (int cx, int cy)? GetAnchorAwareSize(XElement element, (int cx, int cy)? parentClientSize, IReadOnlyDictionary<string, XElement> itemLookup)
+    private static (int cx, int cy)? GetAnchorAwareSize(XElement element, (int cx, int cy)? parentClientSize, IReadOnlyDictionary<string, XElement> itemLookup, PreviewSizeContext context)
     {
         if (parentClientSize is not null && GetSize(element) is null && (HasAnyAnchorOffset(element) || IsAutoStretchElement(element) || IsParentFillingContainer(element)))
         {
@@ -874,7 +920,7 @@ public static class EqXmlInspector
                 return anchored;
         }
 
-        return GetPreviewSize(element, itemLookup) ?? GetAnchoredSize(element, parentClientSize);
+        return GetPreviewSize(element, itemLookup, context) ?? GetAnchoredSize(element, parentClientSize);
     }
 
     private static bool IsAutoStretchElement(XElement element) =>
@@ -1236,7 +1282,7 @@ public static class EqXmlInspector
 
     private static XElement? FindPreviewRoot(XElement selectedElement, HashSet<XElement> seen)
     {
-        if (!seen.Add(selectedElement))
+        if (seen.Count >= ReferenceTraversal.DefaultMaximumDepth || !seen.Add(selectedElement))
             return null;
 
         if (string.Equals(selectedElement.Name.LocalName, "Screen", StringComparison.OrdinalIgnoreCase))
